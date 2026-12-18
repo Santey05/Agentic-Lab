@@ -1,0 +1,11 @@
+secrets/
+.env
+.env.*
+!.env.example
+*.pdf
+data/
+work/
+.venv/
+__pycache__/
+node_modules/
+*.log
