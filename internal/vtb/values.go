@@ -24,6 +24,7 @@ type Operation struct {
 
 // Statement represents a complete bank statement document.
 type Statement struct {
+	Fees                            int64
 	Period                          [2]string
 	DeclaredIncome, DeclaredExpense int64
 	Operations                      []Operation
