@@ -680,3 +680,47 @@ textarea {
     padding: 40px 12px;
   }
 }
+
+.scopes {
+  display: grid;
+  grid-template-columns: minmax(155px, 1fr) minmax(0, 3fr);
+  gap: 16px;
+  margin: 22px 0;
+}
+.scopes label {
+  color: var(--muted);
+  font-size: 13px;
+  min-width: 0;
+}
+.scopes select {
+  display: block;
+  color: #ecf2fb;
+  width: 100%;
+  margin-top: 5px;
+  text-overflow: ellipsis;
+}
+.scopes + .stats {
+  margin-top: 0;
+}
+.leg {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 2px 0 4px;
+}
+.leg em,
+.pair b {
+  color: #87baff;
+  font-style: normal;
+}
+.pair {
+  margin: 18px 0;
+  padding: 14px;
+  background: #15273d;
+  border-radius: 12px;
+}
+@media (max-width: 600px) {
+  .scopes {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+}

@@ -14,4 +14,8 @@ CREATE TABLE IF NOT EXISTS operation_edits(operation_id INTEGER PRIMARY KEY REFE
  description TEXT,category_id INTEGER REFERENCES categories ON DELETE SET NULL,note TEXT,updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS file_deletion_queue(import_id INTEGER PRIMARY KEY,path TEXT,requested_at TEXT DEFAULT CURRENT_TIMESTAMP);
 INSERT OR IGNORE INTO schema_migrations(version) VALUES(1);
+CREATE TABLE IF NOT EXISTS import_accounts(
+ import_id INTEGER PRIMARY KEY REFERENCES imports ON DELETE CASCADE,
+ account_key TEXT NOT NULL, label TEXT NOT NULL, fee_difference INTEGER NOT NULL);
+INSERT OR IGNORE INTO schema_migrations(version) VALUES(2);
 COMMIT;

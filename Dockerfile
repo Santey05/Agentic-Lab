@@ -9,7 +9,7 @@ FROM golang:1.27-bookworm AS backend
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY main.go query.go schema.sql ./
+COPY main.go accounts.go query.go schema.sql ./
 COPY internal/ internal/
 RUN CGO_ENABLED=0 go build -trimpath -o /statement .
 

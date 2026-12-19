@@ -62,6 +62,7 @@ func openStore(dir string) *app {
 	for _, id := range ids {
 		a.cleanup(id)
 	}
+	a.backfill()
 	return a
 }
 func main() {
@@ -86,6 +87,7 @@ func fail(w http.ResponseWriter, status int, code, msg string) {
 func (a *app) handler() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("POST /api/v1/imports", a.upload)
+	m.HandleFunc("GET /api/v1/operations", a.operations)
 	m.HandleFunc("GET /api/v1/imports", a.imports)
 	m.HandleFunc("GET /api/v1/imports/{id}", a.imports)
 	m.HandleFunc("GET /api/v1/imports/{id}/operations", a.operations)
@@ -182,7 +184,7 @@ func (a *app) upload(w http.ResponseWriter, r *http.Request) {
 	tx, e := a.db.Begin()
 	must(e)
 	defer tx.Rollback()
-	result, e := tx.Exec("INSERT INTO imports(filename,path,sha256,size,parser_version,start,end,opening,closing,diff,status) VALUES(?,?,?,?,?,?,?,?,?,?,?)", part.FileName(), name, hash, size, "1", s.Period[0], s.Period[1], s.OpeningBalanceKopecks, s.ClosingBalanceKopecks, s.DiffKopecks, status)
+	result, e := tx.Exec("INSERT INTO imports(filename,path,sha256,size,parser_version,start,end,opening,closing,diff,status) VALUES(?,?,?,?,?,?,?,?,?,?,?)", part.FileName(), name, hash, size, "2", s.Period[0], s.Period[1], s.OpeningBalanceKopecks, s.ClosingBalanceKopecks, s.DiffKopecks, status)
 	if e != nil {
 		tx.Rollback()
 		if duplicate() {
@@ -192,6 +194,7 @@ func (a *app) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	id, e = result.LastInsertId()
 	must(e)
+	saveAccount(tx, id, s)
 	stmt, e := tx.Prepare("INSERT INTO operations(import_id,source_sequence,transaction_date,processed,source_description,amount_kopecks,balance_kopecks,page_number) VALUES(?,?,?,?,?,?,?,?)")
 	must(e)
 	defer stmt.Close()

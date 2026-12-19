@@ -13,6 +13,9 @@ import {
 } from "lucide-react";
 import "./app.css";
 type Statement = {
+  account_id: string;
+  account: string;
+  fee_difference: boolean;
   id: number;
   filename: string;
   start: string;
@@ -28,6 +31,9 @@ type Statement = {
 type Category = { id: number; name: string };
 type Edit = { description: string; note: string; category_id: number | null };
 type Op = {
+  account: string;
+  import_id: number;
+  peer: null | { id: number; account: string; date: string; amount: number };
   id: number;
   transaction_date: string;
   effective: Edit;
@@ -76,7 +82,43 @@ function App() {
     [loading, load] = useState(true),
     [busy, setBusy] = useState(false);
   const file = useRef<HTMLInputElement>(null);
-  const current = list.find((s) => s.id === id) ?? list[0];
+  const [scope, choose] = useState("");
+  const accounts = new Map(
+    list.filter((v) => v.account_id).map((v) => [v.account_id, v.account]),
+  );
+  const account = accounts.has(scope) ? scope : "";
+  const selected = list.filter((v) => !account || v.account_id === account);
+  const single =
+    selected.find((v) => v.id === id) ??
+    (list.length === 1 ? list[0] : undefined);
+  const sorted = selected
+    .slice()
+    .sort((a, b) => a.start.localeCompare(b.start));
+  const overlap = sorted.some((v, i) =>
+    sorted
+      .slice(0, i)
+      .some(
+        (other) => other.account_id === v.account_id && other.end >= v.start,
+      ),
+  );
+  const current =
+    single ??
+    (selected.length
+      ? {
+          ...selected[0],
+          id: 0,
+          account_id: account,
+          account: accounts.get(account) ?? "Все счета",
+          start: sorted[0].start,
+          end: selected.reduce((end, v) => (v.end > end ? v.end : end), ""),
+          income: selected.reduce((n, v) => n + v.income, 0),
+          expense: selected.reduce((n, v) => n + v.expense, 0),
+          count: selected.reduce((n, v) => n + v.count, 0),
+          status: selected.every((v) => v.status === "matched")
+            ? "matched"
+            : "mismatch",
+        }
+      : undefined);
   useEffect(() => {
     Promise.all([statements(), api<Category[]>("categories")])
       .then(([l, c]) => {
@@ -87,6 +129,7 @@ function App() {
       .finally(() => load(false));
   }, []);
   function open(key: number) {
+    choose("");
     select(key);
     show(false);
     find("");
@@ -155,10 +198,7 @@ function App() {
         </div>
         <small>Рабочее пространство</small>
         <nav>
-          <button
-            className={!archive ? "active" : ""}
-            onClick={() => open(current?.id ?? 0)}
-          >
+          <button className={!archive ? "active" : ""} onClick={() => open(0)}>
             <span>01</span>Обзор
           </button>
           <button
@@ -214,7 +254,8 @@ function App() {
               <h1>Выписки</h1>
               {current && !archive ? (
                 <p>
-                  {period(current)} · {current.filename}
+                  {period(current)} · {current.account}{" "}
+                  {single ? " · " + single.filename : ""}
                 </p>
               ) : (
                 <p>
@@ -235,7 +276,7 @@ function App() {
                   <button onClick={() => open(s.id)}>
                     {s.filename}
                     <p>
-                      {period(s)} · {s.count} оп.
+                      {s.account} · {period(s)} · {s.count} оп.
                     </p>
                   </button>
                   <span>
@@ -252,13 +293,50 @@ function App() {
               {!filtered.length && <p>Выписок не найдено</p>}
             </div>
           ) : current ? (
-            <Overview
-              key={current.id}
-              s={current}
-              cats={cats}
-              add={(c) => setCats((old) => [...old, c])}
-              remove={() => remove(current)}
-            />
+            <>
+              <div className="scopes">
+                <label>
+                  Счёт
+                  <select
+                    value={single?.account_id || account}
+                    onChange={(e) => {
+                      choose(e.target.value);
+                      select(0);
+                    }}
+                  >
+                    <option value="">Все счета</option>
+                    {Array.from(accounts, ([key, label]) => (
+                      <option key={key} value={key}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Выписка
+                  <select
+                    value={single?.id ?? 0}
+                    onChange={(e) => select(Number(e.target.value))}
+                  >
+                    <option value="0">Все выписки</option>
+                    {selected.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.account} · {period(v)} · {v.filename}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <Overview
+                overlap={overlap}
+                imports={selected.length}
+                key={String(current.id) + ":" + account}
+                s={current}
+                cats={cats}
+                add={(c) => setCats((old) => [...old, c])}
+                remove={() => remove(current)}
+              />
+            </>
           ) : (
             <div className="empty panel">
               <Upload />
@@ -283,10 +361,17 @@ const initial = {
 type Options = { cats: Category[]; add: (c: Category) => void };
 function Overview({
   s,
+  overlap,
+  imports,
   cats,
   add,
   remove,
-}: Options & { s: Statement; remove: () => void }) {
+}: Options & {
+  s: Statement;
+  overlap: boolean;
+  imports: number;
+  remove: () => void;
+}) {
   const [filters, set] = useState(initial),
     [rows, update] = useState<List<Op>>({ total: 0, items: [] }),
     [op, edit] = useState<Op | null>(null),
@@ -303,9 +388,9 @@ function Overview({
     const timer = setTimeout(
       () =>
         api<List<Op>>(
-          "imports/" +
-            s.id +
-            "/operations?" +
+          (s.id
+            ? "imports/" + s.id + "/operations?"
+            : "operations?account_id=" + s.account_id + "&") +
             new URLSearchParams(filters) +
             "&limit=50",
         )
@@ -324,53 +409,78 @@ function Overview({
       clearTimeout(timer);
       active = false;
     };
-  }, [filters, s.id]);
+  }, [filters, s.id, s.account_id, s.count]);
   const ok = s.status === "matched",
     page = Number(filters.page);
   return (
     <>
       <div className="stats">
-        {["Поступления", "Расходы", "Операции", "Конечный баланс"].map(
-          (title, i) => (
-            <div key={title}>
-              <small>{title}</small>
-              <strong>
-                {
-                  [
-                    money(s.income),
-                    money(s.expense),
-                    s.count,
-                    money(s.closing),
-                  ][i]
-                }
-              </strong>
+        {[
+          "Поступления",
+          "Расходы",
+          "Операции",
+          s.id ? "Конечный баланс" : "Выписки",
+        ].map((title, i) => (
+          <div key={title}>
+            <small>{title}</small>
+            <strong>
               {
                 [
-                  "За выбранный период",
-                  "За выбранный период",
-                  "В выписке",
-                  "На " + date(s.end),
+                  money(s.income),
+                  money(s.expense),
+                  s.count,
+                  s.id ? money(s.closing) : imports,
                 ][i]
               }
-            </div>
-          ),
-        )}
+            </strong>
+            {
+              [
+                "По выпискам",
+                "По выпискам",
+                s.id ? "В выписке" : "По всем выбранным выпискам",
+                s.id ? "На " + date(s.end) : "В выбранной группе",
+              ][i]
+            }
+          </div>
+        ))}
       </div>
-      <div className={"flex status " + (ok ? "" : "warn")} role="status">
-        <div>
+      {!s.id ? (
+        <div
+          className={"status " + (overlap || !ok ? "warn" : "")}
+          role="status"
+        >
           <b>
-            {ok ? "Баланс выписки совпадает" : "Расхождение в итогах выписки"}
+            {overlap
+              ? "Периоды выписок пересекаются"
+              : ok
+                ? "Все выписки сверены"
+                : "Есть расхождения в выписках"}
           </b>
           <p>
-            {ok
-              ? "Контрольная сумма рассчитана по исходным данным"
-              : s.diff
-                ? "Разница баланса " + money(s.diff)
-                : "Проверьте поступления и расходы"}
+            {overlap ? "В итогах возможен повторный учёт операций. " : ""}Суммы
+            включают возможные переводы между счетами. Для сверки выберите одну
+            выписку.
           </p>
         </div>
-        <span>Начальный баланс　{money(s.opening)}</span>
-      </div>
+      ) : (
+        <div className={"flex status " + (ok ? "" : "warn")} role="status">
+          <div>
+            <b>
+              {ok ? "Баланс выписки совпадает" : "Расхождение в итогах выписки"}
+            </b>
+            <p>
+              {ok
+                ? "Контрольная сумма рассчитана по исходным данным"
+                : s.diff
+                  ? "Разница баланса " + money(s.diff)
+                  : s.fee_difference
+                    ? "Баланс совпадает. Разница по поступлениям и расходам равна указанной сумме комиссий."
+                    : "Проверьте поступления и расходы"}
+            </p>
+          </div>
+          <span>Начальный баланс　{money(s.opening)}</span>
+        </div>
+      )}
       <div className="filters">
         <label className="search">
           <Search />
@@ -427,6 +537,7 @@ function Overview({
           <option value="">Все операции</option>
           <option value="credit">Поступления</option>
           <option value="debit">Расходы</option>
+          <option value="transfer">Возможные переводы</option>
           <option value="zero">Нулевая сумма</option>
         </select>
         <button onClick={() => set(initial)}>Сбросить</button>
@@ -438,13 +549,23 @@ function Overview({
             <h2>Операции</h2>
             <p>Исходные значения хранятся отдельно от ваших правок</p>
           </div>
-          <a href={"/api/v1/imports/" + s.id + "/pdf"}>
-            <Download /> PDF
-          </a>
-          <button onClick={remove} aria-label="Удалить выписку">
-            <Trash2 />
-          </button>
+          {s.id !== 0 && (
+            <>
+              <a href={"/api/v1/imports/" + s.id + "/pdf"}>
+                <Download /> PDF
+              </a>
+              <button onClick={remove} aria-label="Удалить выписку">
+                <Trash2 />
+              </button>
+            </>
+          )}
         </div>
+        {filters.direction === "transfer" && (
+          <p>
+            Показаны обе стороны возможных переводов в пределах выбранных
+            выписок. Совпадают суммы, даты отличаются не более чем на один день.
+          </p>
+        )}
         {error ? (
           <p role="alert">{error}</p>
         ) : (
@@ -473,6 +594,16 @@ function Overview({
                     <td>{date(o.transaction_date)}</td>
                     <td>
                       <button>{o.effective.description}</button>
+                      <div className="leg">
+                        {o.account}
+                        {o.peer && (
+                          <em>
+                            {" "}
+                            · Возможный перевод {n < 0 ? "→" : "←"}{" "}
+                            {o.peer.account}
+                          </em>
+                        )}
+                      </div>
                     </td>
                     <td>
                       <span>
@@ -601,6 +732,25 @@ function Editor({
         <br />
         Обработка　{date(op.source.processed)} · Стр. {op.source.page_number}
       </p>
+      <p>Счёт {op.account}</p>
+      {op.peer && (
+        <div className="pair">
+          <b>Возможный перевод между счетами</b>
+          <p>
+            {op.source.amount_kopecks < 0
+              ? op.account + " → " + op.peer.account
+              : op.peer.account + " → " + op.account}
+          </p>
+          <p>
+            Встречная операция · {date(op.peer.date)} ·{" "}
+            {money(op.peer.amount, true)}
+          </p>
+          <p>
+            Суммы совпадают, даты отличаются не более чем на один день. Это
+            предположение.
+          </p>
+        </div>
+      )}
       <small>Исходное описание</small>
       <p>{op.source.description}</p>
       <label>
