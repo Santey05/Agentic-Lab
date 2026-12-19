@@ -86,6 +86,10 @@ func fail(w http.ResponseWriter, status int, code, msg string) {
 }
 func (a *app) handler() http.Handler {
 	m := http.NewServeMux()
+	m.HandleFunc("GET /api/v1/profile", func(w http.ResponseWriter, r *http.Request) {
+		name, _ := os.ReadFile(filepath.Join(a.dir, "profile.txt"))
+		reply(w, 200, object{"name": strings.TrimSpace(string(name))})
+	})
 	m.HandleFunc("POST /api/v1/imports", a.upload)
 	m.HandleFunc("GET /api/v1/operations", a.operations)
 	m.HandleFunc("GET /api/v1/imports", a.imports)

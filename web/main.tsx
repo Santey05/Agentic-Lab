@@ -1,10 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useMemo, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Search,
   Plus,
   FileText,
-  Ellipsis,
+  ChevronRight,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
+  LayoutDashboard,
   Trash2,
   X,
   Upload,
@@ -31,6 +35,7 @@ type Statement = {
 type Category = { id: number; name: string };
 type Edit = { description: string; note: string; category_id: number | null };
 type Op = {
+  running_balance: number;
   account: string;
   import_id: number;
   peer: null | { id: number; account: string; date: string; amount: number };
@@ -71,6 +76,42 @@ async function statements() {
     first.items.push(...next.items);
   }
   return first.items;
+}
+function Profile() {
+  const [name, set] = useState(localStorage.getItem("profile") || "");
+  useEffect(() => {
+    if (!localStorage.getItem("profile"))
+      api<{ name: string }>("profile")
+        .then((v) => set(v.name))
+        .catch(() => {});
+  }, []);
+  const title = name || "Локальный профиль";
+  return (
+    <button
+      className="profile"
+      title={title}
+      aria-label="Изменить имя профиля"
+      onClick={() => {
+        const val = prompt("Имя локального профиля", name)?.trim();
+        if (val) {
+          set(val);
+          localStorage.setItem("profile", val);
+        }
+      }}
+    >
+      <b>
+        {name
+          ? name
+              .split(/\s+/)
+              .slice(0, 2)
+              .map((v) => v[0])
+              .join("")
+              .toUpperCase()
+          : "AL"}
+      </b>
+      <span>{title}</span>
+    </button>
+  );
 }
 function App() {
   const [list, setList] = useState<Statement[]>([]),
@@ -199,7 +240,8 @@ function App() {
         <small>Рабочее пространство</small>
         <nav>
           <button className={!archive ? "active" : ""} onClick={() => open(0)}>
-            <span>01</span>Обзор
+            <LayoutDashboard />
+            Обзор
           </button>
           <button
             className={archive ? "active" : ""}
@@ -222,20 +264,25 @@ function App() {
       </aside>
       <main>
         <header>
-          <span>Рабочее пространство　/　{archive ? "Выписки" : "Обзор"}</span>
-          <label className="search">
-            <Search />
-            <input
-              placeholder="Найти выписку…"
-              aria-label="Найти выписку"
-              value={search}
-              onChange={(e) => {
-                find(e.target.value);
-                show(true);
-              }}
-            />
-          </label>
-          <b>AL</b>
+          <div className="bar">
+            <span>
+              Рабочее пространство　/　{archive ? "Выписки" : "Обзор"}
+            </span>
+            <label className="search">
+              <Search />
+              <input
+                type="search"
+                placeholder="Поиск по выпискам"
+                aria-label="Найти выписку"
+                value={search}
+                onChange={(e) => {
+                  find(e.target.value);
+                  show(true);
+                }}
+              />
+            </label>
+            <Profile />
+          </div>
         </header>
         <article>
           <input
@@ -350,7 +397,17 @@ function App() {
     </>
   );
 }
+const columns = ["Дата", "Операция", "Категория", "Тип", "Сумма", "Баланс"];
+const collator = new Intl.Collator("ru", {
+  numeric: true,
+  sensitivity: "base",
+});
+const balance = (o: Op) => o.source.balance_kopecks ?? o.running_balance;
+const compact = (s: string) =>
+  s.replace(/[\s₽]/g, "").replace("−", "-").replace(".", ",");
 const initial = {
+  sort: 0,
+  desc: true,
   q: "",
   category_id: "",
   direction: "",
@@ -373,43 +430,108 @@ function Overview({
   remove: () => void;
 }) {
   const [filters, set] = useState(initial),
-    [rows, update] = useState<List<Op>>({ total: 0, items: [] }),
+    [data, update] = useState<Op[]>([]),
+    [version, reload] = useState(0),
     [op, edit] = useState<Op | null>(null),
     [error, report] = useState(""),
     [pending, wait] = useState(true);
-  const names = new Map(cats.map((c) => [c.id, c.name]));
+  const names = useMemo(() => new Map(cats.map((c) => [c.id, c.name])), [cats]);
   function filter(values: Partial<typeof filters>) {
-    set({ ...filters, page: "1", ...values });
+    set((old) => ({ ...old, page: "1", ...values }));
+  }
+  function sort(i: number) {
+    filter({
+      sort: i,
+      desc: filters.sort === i ? !filters.desc : i === 0 || i >= 4,
+    });
   }
   useEffect(() => {
     let active = true;
     wait(true);
     report("");
-    const timer = setTimeout(
-      () =>
-        api<List<Op>>(
-          (s.id
-            ? "imports/" + s.id + "/operations?"
-            : "operations?account_id=" + s.account_id + "&") +
-            new URLSearchParams(filters) +
-            "&limit=50",
-        )
-          .then((r) => {
-            if (active) update(r);
-          })
-          .catch((e) => {
-            if (active) report(e.message);
-          })
-          .finally(() => {
-            if (active) wait(false);
-          }),
-      filters.q ? 180 : 0,
-    );
+    api<List<Op>>(
+      (s.id
+        ? "imports/" + s.id + "/operations?"
+        : "operations?account_id=" + s.account_id + "&") + "all=1",
+    )
+      .then((r) => {
+        if (active) update(r.items);
+      })
+      .catch((e) => {
+        if (active) report(e.message);
+      })
+      .finally(() => {
+        if (active) wait(false);
+      });
     return () => {
-      clearTimeout(timer);
       active = false;
     };
-  }, [filters, s.id, s.account_id, s.count]);
+  }, [s.id, s.account_id, s.count, version]);
+  const { q, category_id, direction, from, to, sort: column, desc } = filters;
+  const prepared = useMemo(
+    () =>
+      data.map((o) => {
+        const n = o.source.amount_kopecks,
+          kind = n > 0 ? "credit" : n < 0 ? "debit" : "zero";
+        const category =
+          names.get(o.effective.category_id ?? 0) ?? "Без категории";
+        return {
+          o,
+          kind,
+          amount: compact(money(n, true)),
+          search: [
+            o.effective.description,
+            o.account,
+            category,
+            o.effective.note,
+          ]
+            .join(" ")
+            .toLowerCase(),
+          values: [
+            o.transaction_date,
+            o.effective.description,
+            category,
+            n > 0 ? "Поступление" : n < 0 ? "Расход" : "Нулевая",
+            n,
+            balance(o),
+          ],
+        };
+      }),
+    [data, names],
+  );
+  const results = useMemo(() => {
+    const term = q.trim().toLowerCase(),
+      amount = compact(term);
+    return prepared
+      .filter(
+        ({ o, kind, search, amount: value }) =>
+          (!from || o.transaction_date >= from) &&
+          (!to || o.transaction_date <= to) &&
+          (!category_id ||
+            String(o.effective.category_id ?? "uncategorized") ===
+              category_id) &&
+          (!direction ||
+            direction === kind ||
+            (direction === "transfer" && o.peer)) &&
+          (!term ||
+            search.includes(term) ||
+            (amount && value.includes(amount))),
+      )
+      .sort((a, b) => {
+        const x = a.values[column],
+          y = b.values[column];
+        const diff =
+          typeof x === "number" && typeof y === "number"
+            ? x - y
+            : collator.compare(String(x), String(y));
+        return (desc ? -1 : 1) * diff;
+      });
+  }, [prepared, q, from, to, category_id, direction, column, desc]);
+  const start = (Number(filters.page) - 1) * 50;
+  const rows = {
+    items: results.slice(start, start + 50).map((r) => r.o),
+    total: results.length,
+  };
   const ok = s.status === "matched",
     page = Number(filters.page);
   return (
@@ -421,7 +543,25 @@ function Overview({
           "Операции",
           s.id ? "Конечный баланс" : "Выписки",
         ].map((title, i) => (
-          <div key={title}>
+          <div
+            key={title}
+            className={
+              i < 3 && direction === ["credit", "debit", ""][i] && i < 2
+                ? "chosen"
+                : ""
+            }
+          >
+            {i < 3 && (
+              <button
+                className="stat-hit"
+                aria-label={title}
+                aria-pressed={direction === ["credit", "debit", ""][i]}
+                onClick={() => {
+                  const next = ["credit", "debit", ""][i];
+                  filter({ direction: direction === next ? "" : next });
+                }}
+              />
+            )}
             <small>{title}</small>
             <strong>
               {
@@ -485,7 +625,8 @@ function Overview({
         <label className="search">
           <Search />
           <input
-            placeholder="Поиск по описанию или сумме"
+            type="search"
+            placeholder="Поиск по операциям, сумме, категории"
             aria-label="Поиск операций"
             value={filters.q}
             onChange={(e) => filter({ q: e.target.value })}
@@ -541,13 +682,15 @@ function Overview({
           <option value="zero">Нулевая сумма</option>
         </select>
         <button onClick={() => set(initial)}>Сбросить</button>
-        <span>{pending ? "Поиск…" : rows.total + " из " + s.count}</span>
+        <span aria-live="polite">
+          {pending ? "Поиск…" : rows.total + " из " + s.count}
+        </span>
       </div>
       <div className="panel">
         <div className="flex title">
           <div>
             <h2>Операции</h2>
-            <p>Исходные значения хранятся отдельно от ваших правок</p>
+            <p>Баланс после операции рассчитан отдельно по каждой выписке</p>
           </div>
           {s.id !== 0 && (
             <>
@@ -560,6 +703,26 @@ function Overview({
             </>
           )}
         </div>
+        <div className="mobileSort">
+          <select
+            aria-label="Сортировка"
+            value={column}
+            onChange={(e) => sort(Number(e.target.value))}
+          >
+            {columns.map((label, i) => (
+              <option key={label} value={i}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <button aria-label="Изменить порядок" onClick={() => sort(column)}>
+            {desc ? <ArrowDown /> : <ArrowUp />}
+            {desc ? "По убыванию" : "По возрастанию"}
+          </button>
+        </div>
+        {from && to && from > to && (
+          <p role="alert">Начальная дата позже конечной</p>
+        )}
         {filters.direction === "transfer" && (
           <p>
             Показаны обе стороны возможных переводов в пределах выбранных
@@ -572,23 +735,37 @@ function Overview({
           <table aria-busy={pending}>
             <thead>
               <tr>
-                {[
-                  "Дата",
-                  "Операция",
-                  "Категория",
-                  "Тип",
-                  "Сумма",
-                  "Баланс",
-                  "",
-                ].map((x) => (
-                  <th key={x}>{x}</th>
+                {columns.map((label, i) => (
+                  <th
+                    key={label}
+                    scope="col"
+                    aria-sort={
+                      column === i
+                        ? desc
+                          ? "descending"
+                          : "ascending"
+                        : "none"
+                    }
+                  >
+                    <button onClick={() => sort(i)}>
+                      {label}
+                      {column !== i ? (
+                        <ArrowUpDown />
+                      ) : desc ? (
+                        <ArrowDown />
+                      ) : (
+                        <ArrowUp />
+                      )}
+                    </button>
+                  </th>
                 ))}
+                <th aria-label="Открыть операцию" />
               </tr>
             </thead>
             <tbody>
               {rows.items.map((o) => {
                 const n = o.source.amount_kopecks,
-                  b = o.source.balance_kopecks;
+                  b = balance(o);
                 return (
                   <tr key={o.id} onClick={() => edit(o)}>
                     <td>{date(o.transaction_date)}</td>
@@ -606,18 +783,29 @@ function Overview({
                       </div>
                     </td>
                     <td>
-                      <span>
+                      <button
+                        className="tag"
+                        title="Фильтр по категории"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          filter({
+                            category_id: String(
+                              o.effective.category_id ?? "uncategorized",
+                            ),
+                          });
+                        }}
+                      >
                         {names.get(o.effective.category_id ?? 0) ??
                           "Без категории"}
-                      </span>
+                      </button>
                     </td>
                     <td>{n > 0 ? "Поступление" : n ? "Расход" : "Нулевая"}</td>
                     <td className={n > 0 ? "credit" : n ? "debit" : ""}>
                       {money(n, true)}
                     </td>
-                    <td>{b == null ? "—" : money(b)}</td>
+                    <td title="Остаток после операции">{money(b)}</td>
                     <td>
-                      <Ellipsis />
+                      <ChevronRight />
                     </td>
                   </tr>
                 );
@@ -653,8 +841,10 @@ function Overview({
           add={add}
           close={(saved) => {
             edit(null);
-            if (saved)
+            if (saved) {
+              reload((n) => n + 1);
               filter({ page: rows.items.length === 1 ? "1" : filters.page });
+            }
           }}
         />
       )}
@@ -733,6 +923,7 @@ function Editor({
         Обработка　{date(op.source.processed)} · Стр. {op.source.page_number}
       </p>
       <p>Счёт {op.account}</p>
+      <p>Баланс после операции　{money(balance(op))}</p>
       {op.peer && (
         <div className="pair">
           <b>Возможный перевод между счетами</b>
