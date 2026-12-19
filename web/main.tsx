@@ -463,6 +463,12 @@ function Overview({
   imports: number;
   remove: () => void;
 }) {
+  const [back, remember] = useState<{
+    filters: typeof initial;
+    scroll: number;
+    id: number;
+  } | null>(null);
+  const dayBar = useRef<HTMLButtonElement>(null);
   const [filters, set] = useState(initial),
     [data, update] = useState<Op[]>([]),
     [version, reload] = useState(0),
@@ -471,6 +477,7 @@ function Overview({
     [pending, wait] = useState(true);
   const names = useMemo(() => new Map(cats.map((c) => [c.id, c.name])), [cats]);
   function filter(values: Partial<typeof filters>) {
+    if (values.from !== undefined || values.to !== undefined) remember(null);
     set((old) => ({ ...old, page: "1", ...values }));
   }
   function sort(i: number) {
@@ -673,6 +680,31 @@ function Overview({
               <span>Начальный баланс　{money(s.opening)}</span>
             </div>
           )}
+          {back && (
+            <div className="dayBar flex">
+              <button
+                ref={dayBar}
+                onClick={() => {
+                  set(back.filters);
+                  remember(null);
+                  requestAnimationFrame(() => {
+                    window.scrollTo(0, back.scroll);
+                    document
+                      .querySelector<HTMLButtonElement>(
+                        "button[data-row=" +
+                          JSON.stringify(String(back.id)) +
+                          "]",
+                      )
+                      ?.focus({ preventScroll: true });
+                  });
+                }}
+              >
+                ← Назад к списку
+              </button>
+              <b>Операции за {date(from)}</b>
+              <span>{rows.total} оп.</span>
+            </div>
+          )}
           <div className="filters">
             <label className="search">
               <Search />
@@ -733,7 +765,14 @@ function Overview({
               <option value="transfer">Между счетами</option>
               <option value="zero">Нулевая сумма</option>
             </select>
-            <button onClick={() => set(initial)}>Сбросить</button>
+            <button
+              onClick={() => {
+                remember(null);
+                set(initial);
+              }}
+            >
+              Сбросить
+            </button>
             <span aria-live="polite">
               {pending ? "Поиск…" : rows.total + " из " + s.count}
             </span>
@@ -825,7 +864,37 @@ function Overview({
                       b = balance(o);
                     return (
                       <tr key={o.id} onClick={() => edit(o)}>
-                        <td>{date(o.transaction_date)}</td>
+                        <td>
+                          <button
+                            className="dayLink"
+                            data-row={o.id}
+                            aria-label={
+                              "Все операции за " + date(o.transaction_date)
+                            }
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (!back)
+                                remember({
+                                  filters,
+                                  scroll: window.scrollY,
+                                  id: o.id,
+                                });
+                              set({
+                                ...initial,
+                                from: o.transaction_date,
+                                to: o.transaction_date,
+                              });
+                              requestAnimationFrame(() => {
+                                dayBar.current?.focus({ preventScroll: true });
+                                dayBar.current?.scrollIntoView({
+                                  block: "start",
+                                });
+                              });
+                            }}
+                          >
+                            {date(o.transaction_date)}
+                          </button>
+                        </td>
                         <td>
                           <button>{o.effective.description}</button>
                           <div className="leg">
