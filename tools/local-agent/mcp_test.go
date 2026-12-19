@@ -24,7 +24,13 @@ func TestMCPServerProcess(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if serveMCP(ctx, root) != nil {
+	var serverErr error
+	if os.Getenv("AGENTIC_MCP_TEST_WRITE") == "1" {
+		serverErr = serveWriteMCP(ctx, root)
+	} else {
+		serverErr = serveMCP(ctx, root)
+	}
+	if serverErr != nil {
 		os.Exit(1)
 	}
 	os.Exit(0)
