@@ -15,3 +15,9 @@
 Первая задача: [загрузка и разбор PDF-выписки](docs/01-first-task.md).
 
 Процесс обучения и роли: [docs/00-workflow.md](docs/00-workflow.md).
+
+## Практические уроки
+
+- [Инструмент чтения через MCP](docs/05-mcp-lesson.md).
+- [Ограниченная запись кода через MCP](docs/06-write-lesson.md).
+- [Независимое read-only ревью через Codex CLI](docs/07-codex-cli-review.md).
