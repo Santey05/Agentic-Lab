@@ -1,11 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"golang.org/x/text/collate"
+	"golang.org/x/text/language"
 	"golang.org/x/text/unicode/norm"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -61,6 +66,133 @@ func (a *app) imports(w http.ResponseWriter, r *http.Request) {
 func compact(s string) string {
 	return strings.NewReplacer(" ", "", "\u00a0", "", "\u202f", "", ".", ",", "−", "-", "₽", "").Replace(strings.ToLower(s))
 }
+
+type ledgerRow struct {
+	labelOrder, categoryOrder                                                      []byte
+	id, importID, amount, number, seq, running                                     int64
+	balance, cat                                                                   *int64
+	date, processed, src, note, label, account, key, category, kind, search, price string
+	automatic, edited                                                              bool
+	peer                                                                           object
+}
+
+func (v *ledgerRow) json() object {
+	effective := object{"description": v.label, "category_id": v.cat, "note": v.note}
+	var edit object
+	if v.edited {
+		edit = effective
+	}
+	return object{"automatic": v.automatic, "running_balance": v.running, "account": v.account, "import_id": v.importID, "peer": v.peer, "id": v.id, "transaction_date": v.date,
+		"source": object{"description": v.src, "amount_kopecks": v.amount, "balance_kopecks": v.balance, "page_number": v.number, "processed": v.processed, "sequence": v.seq}, "edit": edit, "effective": effective}
+}
+func (v *ledgerRow) shownBalance() int64 {
+	if v.balance != nil {
+		return *v.balance
+	}
+	return v.running
+}
+func (v *ledgerRow) inScope(id int64, account string) bool {
+	return (id == 0 || id == v.importID) && (account == "" || account == v.key)
+}
+
+// Build a read-only snapshot for the local single-user app. A request only
+// allocates JSON objects for its own page. Writers invalidate after commit.
+func (a *app) ledger() []ledgerRow {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.snapshot != nil {
+		return a.snapshot
+	}
+	peers := a.transfers()
+	names := map[int64]string{}
+	cats, e := a.db.Query("SELECT id,name FROM categories")
+	must(e)
+	defer cats.Close()
+	for cats.Next() {
+		var id int64
+		var name string
+		must(cats.Scan(&id, &name))
+		names[id] = name
+	}
+	must(cats.Err())
+	must(cats.Close())
+	// Determine the PDF direction per statement, then calculate before any
+	// date, text, amount or category filter. Never update the original balance.
+	rows, e := a.db.Query(`WITH selected AS (
+SELECT i.id,coalesce(a.account_key,'') account_key,coalesce(i.opening,0) opening,coalesce(a.label,'Счёт не определён') label,
+ CASE WHEN (SELECT transaction_date FROM operations WHERE import_id=i.id ORDER BY source_sequence LIMIT 1)
+          < (SELECT transaction_date FROM operations WHERE import_id=i.id ORDER BY source_sequence DESC LIMIT 1)
+      THEN 1 ELSE -1 END AS step
+ FROM imports i LEFT JOIN import_accounts a ON a.import_id=i.id
+
+), ledger AS (
+ SELECT o.*,s.account_key,s.label,s.opening+SUM(o.amount_kopecks) OVER (
+ PARTITION BY o.import_id ORDER BY o.transaction_date,o.source_sequence*s.step
+ ROWS UNBOUNDED PRECEDING) AS running
+ FROM operations o JOIN selected s ON s.id=o.import_id
+)
+SELECT o.import_id,o.label,o.id,transaction_date,processed,source_description,amount_kopecks,balance_kopecks,page_number,source_sequence,
+ e.description,e.category_id,coalesce(e.note,''),running,s.category_id,o.account_key FROM ledger o LEFT JOIN operation_edits e ON o.id=e.operation_id
+ LEFT JOIN suggestions s ON s.operation_id=o.id
+ ORDER BY transaction_date DESC,source_sequence DESC,o.id DESC`)
+	must(e)
+	defer rows.Close()
+	items := []ledgerRow{}
+	compare := collate.New(language.Russian, collate.IgnoreCase, collate.Numeric)
+	var keys collate.Buffer
+	categoryKeys := map[string][]byte{}
+	for rows.Next() {
+		var v ledgerRow
+		var desc *string
+		var auto *int64
+		must(rows.Scan(&v.importID, &v.account, &v.id, &v.date, &v.processed, &v.src, &v.amount, &v.balance, &v.number, &v.seq, &desc, &v.cat, &v.note, &v.running, &auto, &v.key))
+		v.peer = peers[v.id]
+		v.automatic = desc == nil && auto != nil && v.peer == nil
+		if v.automatic {
+			v.cat = auto
+		}
+		v.edited = desc != nil
+		v.label = v.src
+		if v.edited {
+			v.label = *desc
+		}
+		v.category = "Без категории"
+		if v.cat != nil {
+			v.category = names[*v.cat]
+		} else if v.peer != nil {
+			v.category = "Между счетами"
+		}
+		v.kind = "zero"
+		sign := ""
+		n := v.amount
+		if n > 0 {
+			v.kind = "credit"
+			sign = "+"
+		} else if n < 0 {
+			v.kind = "debit"
+			sign = "-"
+			n = -n
+		}
+		v.price = fmt.Sprintf("%s%d,%02d", sign, n/100, n%100)
+		v.search = strings.ToLower(strings.Join([]string{v.label, v.note, v.account, v.category}, " "))
+		keys.Reset()
+		v.labelOrder = bytes.Clone(compare.KeyFromString(&keys, v.label))
+		if _, ok := categoryKeys[v.category]; !ok {
+			keys.Reset()
+			categoryKeys[v.category] = bytes.Clone(compare.KeyFromString(&keys, v.category))
+		}
+		v.categoryOrder = categoryKeys[v.category]
+		items = append(items, v)
+	}
+	must(rows.Err())
+	a.snapshot = items
+	return items
+}
+func (a *app) invalidate() {
+	a.mu.Lock()
+	a.snapshot = nil
+	a.mu.Unlock()
+}
 func (a *app) operations(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	from, to, category, direction := q.Get("from"), q.Get("to"), q.Get("category_id"), q.Get("direction")
@@ -77,86 +209,79 @@ func (a *app) operations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	search := strings.ToLower(strings.TrimSpace(q.Get("q")))
-	peers := a.transfers()
-
+	price := compact(search)
 	account := q.Get("account_id")
-	idFilter := r.PathValue("id")
-	// Determine the PDF direction per statement, then calculate before any
-	// date, text, amount or category filter. Never update the original balance.
-	rows, e := a.db.QueryContext(r.Context(), `WITH selected AS (
-SELECT i.id,coalesce(i.opening,0) opening,coalesce(a.label,'Счёт не определён') label,
- CASE WHEN (SELECT transaction_date FROM operations WHERE import_id=i.id ORDER BY source_sequence LIMIT 1)
-          < (SELECT transaction_date FROM operations WHERE import_id=i.id ORDER BY source_sequence DESC LIMIT 1)
-      THEN 1 ELSE -1 END AS step
- FROM imports i LEFT JOIN import_accounts a ON a.import_id=i.id
- WHERE (?='' OR i.id=?) AND (?='' OR a.account_key=?)
-), ledger AS (
- SELECT o.*,s.label,s.opening+SUM(o.amount_kopecks) OVER (
- PARTITION BY o.import_id ORDER BY o.transaction_date,o.source_sequence*s.step
- ROWS UNBOUNDED PRECEDING) AS running
- FROM operations o JOIN selected s ON s.id=o.import_id
-)
-SELECT o.import_id,o.label,o.id,transaction_date,processed,source_description,amount_kopecks,balance_kopecks,page_number,source_sequence,
- e.description,e.category_id,coalesce(e.note,''),running,s.category_id FROM ledger o LEFT JOIN operation_edits e ON o.id=e.operation_id
- LEFT JOIN suggestions s ON s.operation_id=o.id WHERE transaction_date>=? AND (?='' OR transaction_date<=?)
- ORDER BY transaction_date DESC,source_sequence DESC,o.id DESC`, idFilter, idFilter, account, account, from, to, to)
-	must(e)
-	defer rows.Close()
-	items := []object{}
-	for rows.Next() {
-		var accountLabel string
-		var importID, running int64
-		var id, amount, number, seq int64
-		var balance, cat, auto *int64
-		var date, processed, src, note string
-		var desc *string
-		must(rows.Scan(&importID, &accountLabel, &id, &date, &processed, &src, &amount, &balance, &number, &seq, &desc, &cat, &note, &running, &auto))
-		automatic := desc == nil && auto != nil && peers[id] == nil
-		if automatic {
-			cat = auto
-		}
-		kind := "zero"
-		if amount > 0 {
-			kind = "credit"
-		} else if amount < 0 {
-			kind = "debit"
-		}
-		key := "uncategorized"
-		if cat != nil {
-			key = strconv.FormatInt(*cat, 10)
-		}
-		if category != "" && category != key || direction == "transfer" && peers[id] == nil || direction != "" && direction != "transfer" && direction != kind {
-			continue
-		}
-		label := src
-		if desc != nil {
-			label = *desc
-		}
-		if search != "" && !strings.Contains(strings.ToLower(label), search) {
-			cents := amount
-			sign := "+"
-			if cents < 0 {
-				sign = "-"
-				cents = -cents
-			}
-			if !strings.Contains(fmt.Sprintf("%s%d,%02d", sign, cents/100, cents%100), compact(search)) {
-				continue
-			}
-		}
-		effective := object{"description": label, "category_id": cat, "note": note}
-		var edit object
-		if desc != nil {
-			edit = effective
-		}
-		items = append(items, object{"automatic": automatic, "running_balance": running, "account": accountLabel, "import_id": importID, "peer": peers[id], "id": id, "transaction_date": date, "source": object{"description": src, "amount_kopecks": amount, "balance_kopecks": balance, "page_number": number, "processed": processed, "sequence": seq}, "edit": edit, "effective": effective})
-	}
-	must(rows.Err())
-	if q.Get("all") == "1" {
-		reply(w, 200, object{"items": items, "total": len(items)})
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if r.PathValue("id") != "" && id <= 0 {
+		missing(w)
 		return
 	}
-	page(w, r, items)
+	cat, _ := strconv.ParseInt(category, 10, 64)
+	data := a.ledger()
+	list := make([]*ledgerRow, 0, len(data))
+	for i := range data {
+		v := &data[i]
+		if !v.inScope(id, account) || v.date < from || to != "" && v.date > to {
+			continue
+		}
+		if category == "uncategorized" && v.cat != nil || category != "" && category != "uncategorized" && (v.cat == nil || *v.cat != cat) {
+			continue
+		}
+		if direction == "transfer" && v.peer == nil || direction != "" && direction != "transfer" && direction != v.kind {
+			continue
+		}
+		if search != "" && !strings.Contains(v.search, search) && (price == "" || !strings.Contains(v.price, price)) {
+			continue
+		}
+		list = append(list, v)
+	}
+	column, _ := strconv.Atoi(q.Get("sort"))
+	desc := q.Get("desc") != "false"
+	if column != 0 || !desc {
+
+		slices.SortStableFunc(list, func(x, y *ledgerRow) int {
+			if desc {
+				x, y = y, x
+			}
+			switch column {
+			case 1:
+				return bytes.Compare(x.labelOrder, y.labelOrder)
+			case 2:
+				return bytes.Compare(x.categoryOrder, y.categoryOrder)
+			case 3:
+				return strings.Compare(x.kind, y.kind)
+			case 4:
+				return cmp.Compare(x.amount, y.amount)
+			case 5:
+				return cmp.Compare(x.shownBalance(), y.shownBalance())
+			default:
+				return strings.Compare(x.date, y.date)
+			}
+		})
+	}
+	p, _ := strconv.Atoi(q.Get("page"))
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	if limit < 1 || limit > 500 {
+		limit = 50
+	}
+	if p < 1 {
+		p = 1
+	}
+	if q.Get("all") == "1" {
+		limit = max(1, len(list))
+		p = 1
+	}
+	start := len(list)
+	if p <= len(list)/limit+1 {
+		start = (p - 1) * limit
+	}
+	items := []object{}
+	for _, v := range list[start:min(start+limit, len(list))] {
+		items = append(items, v.json())
+	}
+	reply(w, 200, object{"items": items, "total": len(list), "page": p, "limit": limit})
 }
+
 func decode(r *http.Request, v any) bool {
 	d := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 65536))
 	d.DisallowUnknownFields()
