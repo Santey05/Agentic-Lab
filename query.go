@@ -80,22 +80,36 @@ func (a *app) operations(w http.ResponseWriter, r *http.Request) {
 	peers := a.transfers()
 	account := q.Get("account_id")
 	idFilter := r.PathValue("id")
-	rows, e := a.db.Query(`SELECT o.import_id,coalesce(a.label,'Счёт не определён'),o.id,transaction_date,processed,source_description,amount_kopecks,balance_kopecks,page_number,source_sequence,
- e.description,e.category_id,coalesce(e.note,'') FROM operations o LEFT JOIN operation_edits e ON o.id=e.operation_id
- LEFT JOIN import_accounts a ON a.import_id=o.import_id
- WHERE (?='' OR o.import_id=?) AND (?='' OR a.account_key=?) AND transaction_date>=? AND (?='' OR transaction_date<=?)
+	// Determine the PDF direction per statement, then calculate before any
+	// date, text, amount or category filter. Never update the original balance.
+	rows, e := a.db.QueryContext(r.Context(), `WITH selected AS (
+SELECT i.id,coalesce(i.opening,0) opening,coalesce(a.label,'Счёт не определён') label,
+ CASE WHEN (SELECT transaction_date FROM operations WHERE import_id=i.id ORDER BY source_sequence LIMIT 1)
+          < (SELECT transaction_date FROM operations WHERE import_id=i.id ORDER BY source_sequence DESC LIMIT 1)
+      THEN 1 ELSE -1 END AS step
+ FROM imports i LEFT JOIN import_accounts a ON a.import_id=i.id
+ WHERE (?='' OR i.id=?) AND (?='' OR a.account_key=?)
+), ledger AS (
+ SELECT o.*,s.label,s.opening+SUM(o.amount_kopecks) OVER (
+ PARTITION BY o.import_id ORDER BY o.transaction_date,o.source_sequence*s.step
+ ROWS UNBOUNDED PRECEDING) AS running
+ FROM operations o JOIN selected s ON s.id=o.import_id
+)
+SELECT o.import_id,o.label,o.id,transaction_date,processed,source_description,amount_kopecks,balance_kopecks,page_number,source_sequence,
+ e.description,e.category_id,coalesce(e.note,''),running FROM ledger o LEFT JOIN operation_edits e ON o.id=e.operation_id
+ WHERE transaction_date>=? AND (?='' OR transaction_date<=?)
  ORDER BY transaction_date DESC,source_sequence DESC,o.id DESC`, idFilter, idFilter, account, account, from, to, to)
 	must(e)
 	defer rows.Close()
 	items := []object{}
 	for rows.Next() {
 		var accountLabel string
-		var importID int64
+		var importID, running int64
 		var id, amount, number, seq int64
 		var balance, cat *int64
 		var date, processed, src, note string
 		var desc *string
-		must(rows.Scan(&importID, &accountLabel, &id, &date, &processed, &src, &amount, &balance, &number, &seq, &desc, &cat, &note))
+		must(rows.Scan(&importID, &accountLabel, &id, &date, &processed, &src, &amount, &balance, &number, &seq, &desc, &cat, &note, &running))
 		kind := "zero"
 		if amount > 0 {
 			kind = "credit"
@@ -129,9 +143,13 @@ func (a *app) operations(w http.ResponseWriter, r *http.Request) {
 		if desc != nil {
 			edit = effective
 		}
-		items = append(items, object{"account": accountLabel, "import_id": importID, "peer": peers[id], "id": id, "transaction_date": date, "source": object{"description": src, "amount_kopecks": amount, "balance_kopecks": balance, "page_number": number, "processed": processed, "sequence": seq}, "edit": edit, "effective": effective})
+		items = append(items, object{"running_balance": running, "account": accountLabel, "import_id": importID, "peer": peers[id], "id": id, "transaction_date": date, "source": object{"description": src, "amount_kopecks": amount, "balance_kopecks": balance, "page_number": number, "processed": processed, "sequence": seq}, "edit": edit, "effective": effective})
 	}
 	must(rows.Err())
+	if q.Get("all") == "1" {
+		reply(w, 200, object{"items": items, "total": len(items)})
+		return
+	}
 	page(w, r, items)
 }
 func decode(r *http.Request, v any) bool {
