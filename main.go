@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -23,9 +24,11 @@ import (
 var schema string
 
 type app struct {
-	db  *sql.DB
-	dir string
-	max int64
+	mu       sync.Mutex
+	snapshot []ledgerRow
+	db       *sql.DB
+	dir      string
+	max      int64
 }
 type object = map[string]any
 
@@ -41,7 +44,7 @@ func openStore(dir string) *app {
 	db.SetMaxOpenConns(1)
 	_, e = db.Exec(schema)
 	must(e)
-	a := &app{db, dir, 32 << 20}
+	a := &app{db: db, dir: dir, max: 32 << 20}
 	if s := os.Getenv("MAX_PDF_BYTES"); s != "" {
 		a.max, e = strconv.ParseInt(s, 10, 64)
 		must(e)
@@ -69,6 +72,7 @@ func openStore(dir string) *app {
 func main() {
 	a := openStore("data")
 	defer a.db.Close()
+	a.ledger()
 	addr := "127.0.0.1:8080"
 	if os.Getenv("CONTAINER") == "1" {
 		addr = ":8080"
@@ -92,6 +96,7 @@ func (a *app) handler() http.Handler {
 		reply(w, 200, object{"name": strings.TrimSpace(string(name))})
 	})
 	m.HandleFunc("POST /api/v1/imports", a.upload)
+	m.HandleFunc("POST /api/v1/analytics", a.analytics)
 	m.HandleFunc("GET /api/v1/operations", a.operations)
 	m.HandleFunc("GET /api/v1/imports", a.imports)
 	m.HandleFunc("GET /api/v1/imports/{id}", a.imports)
@@ -120,6 +125,9 @@ func (a *app) handler() http.Handler {
 		if host != "localhost" && host != "127.0.0.1" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 			fail(w, 403, "origin", "Доступ только с этого устройства.")
 			return
+		}
+		if r.Method != "GET" && r.Method != "HEAD" && r.URL.Path != "/api/v1/analytics" {
+			defer a.invalidate()
 		}
 		m.ServeHTTP(w, r)
 	})

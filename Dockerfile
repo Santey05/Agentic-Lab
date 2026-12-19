@@ -9,7 +9,7 @@ FROM golang:1.27-bookworm AS backend
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY categories.go main.go accounts.go query.go schema.sql ./
+COPY analytics.go categories.go main.go accounts.go query.go schema.sql ./
 COPY internal/ internal/
 RUN CGO_ENABLED=0 go build -trimpath -o /statement .
 
@@ -22,3 +22,4 @@ USER 10001:10001
 ENV CONTAINER=1
 EXPOSE 8080
 ENTRYPOINT ["./statement"]
+

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ChevronRight,
   ArrowDownLeft,
@@ -16,34 +16,6 @@ function shift(iso: string, n: number) {
 function length(a: string, b: string) {
   return Math.round((Date.parse(b) - Date.parse(a)) / day) + 1;
 }
-function totals(items: Op[]) {
-  let income = 0,
-    expense = 0;
-  for (const o of items) {
-    const n = o.source.amount_kopecks;
-    if (n > 0) income += n;
-    else expense -= n;
-  }
-  return [income, expense, income - expense];
-}
-function buckets(from: string, to: string, items: Op[]) {
-  const days = length(from, to),
-    step = days <= 16 ? 1 : days <= 98 ? 7 : Math.ceil(days / 12);
-  const series = Array.from({ length: Math.ceil(days / step) }, (_, i) => {
-    const start = shift(from, i * step),
-      end = shift(from, Math.min(days - 1, (i + 1) * step - 1));
-    return { start, end, income: 0, expense: 0, count: 0 };
-  });
-  for (const row of items) {
-    const b =
-      series[Math.floor((length(from, row.transaction_date) - 1) / step)];
-    const n = row.source.amount_kopecks;
-    b.count++;
-    if (n > 0) b.income += n;
-    else b.expense -= n;
-  }
-  return series;
-}
 function extremes(n: number) {
   const unit = 10 ** Math.floor(Math.log10(Math.max(n, 1)));
   return Math.ceil(n / unit) * unit;
@@ -57,13 +29,13 @@ const pct = (n: number, base: number) =>
   ((100 * n) / base).toLocaleString("ru-RU", { maximumFractionDigits: 1 }) +
   "%";
 type Props = {
-  data: Op[];
+  version: number;
   s: Statement;
   names: Map<number, string>;
   overlap: boolean;
   edit: (o: Op) => void;
 };
-export function Analytics({ data, s, names, overlap, edit }: Props) {
+export function Analytics({ version, s, names, overlap, edit }: Props) {
   const [from, setFrom] = useState(s.start),
     [to, setTo] = useState(s.end),
     [internal, include] = useState(false),
@@ -80,28 +52,82 @@ export function Analytics({ data, s, names, overlap, edit }: Props) {
   const days = length(first, last),
     prev = shift(first, -days),
     before = shift(first, -1);
-  const source = useMemo(
-    () => data.filter((o) => internal || !o.peer),
-    [data, internal],
-  );
-  const range = useMemo(
-    () =>
-      source.filter(
-        (o) => o.transaction_date >= first && o.transaction_date <= last,
-      ),
-    [source, first, last],
-  );
-  const previous = useMemo(
-    () =>
-      source.filter(
-        (o) => o.transaction_date >= prev && o.transaction_date <= before,
-      ),
-    [source, prev, before],
-  );
-  const series = useMemo(
-    () => buckets(first, last, range),
-    [first, last, range],
-  );
+  type Report = {
+    series: { start: string; end: string; income: number; expense: number }[];
+    current: number[];
+    prior: number[];
+    counts: number[];
+    previous: number;
+    entries: Op[];
+    sorted: [string, number][];
+    groups: number;
+    matched: number;
+    nTransfers: number;
+    total: number;
+  };
+  const [report, setReport] = useState<Report | null>(null),
+    [error, fail] = useState("");
+  useEffect(() => {
+    if (!valid) return;
+    const ctrl = new AbortController();
+    fail("");
+    fetch("/api/v1/analytics", {
+      method: "POST",
+      signal: ctrl.signal,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        import: s.id,
+        account: s.account_id,
+        from,
+        to,
+        internal,
+        side,
+        group,
+        pick,
+        focus,
+        limit,
+        expand,
+      }),
+    })
+      .then(async (r) => {
+        const json = await r.json();
+        if (!r.ok) throw Error(json.error.message);
+        if (!ctrl.signal.aborted) setReport(json);
+      })
+      .catch((e) => {
+        if (!ctrl.signal.aborted) fail(e.message);
+      });
+    return () => ctrl.abort();
+  }, [
+    s.id,
+    s.account_id,
+    version,
+    from,
+    to,
+    internal,
+    side,
+    group,
+    pick,
+    focus,
+    limit,
+    expand,
+    valid,
+  ]);
+  if (!report) return <p role="status">{error || "Загрузка аналитики…"}</p>;
+  const {
+    series,
+    current,
+    prior,
+    counts,
+    previous,
+    entries,
+    sorted,
+    groups,
+    matched,
+    nTransfers,
+    total,
+  } = report;
+  const compare = prev >= s.start && previous > 0;
   const max = extremes(
     Math.max(...series.flatMap((b) => [b.income, b.expense])),
   );
@@ -119,39 +145,9 @@ export function Analytics({ data, s, names, overlap, edit }: Props) {
     setTo(b);
     reset();
   }
-  const scoped = selected
-    ? range.filter(
-        (o) =>
-          o.transaction_date >= selected.start &&
-          o.transaction_date <= selected.end,
-      )
-    : range;
-  const current = totals(range),
-    prior = totals(previous),
-    compare = prev >= s.start && previous.length > 0;
   const cat = (o: Op) =>
     names.get(o.effective.category_id ?? 0) ??
     (o.peer ? "Между счетами" : "Без категории");
-  function key(o: Op) {
-    if (group === "category") return cat(o);
-    const party = o.source.description.split(" · ").at(1);
-    return party || o.effective.description;
-  }
-  const groups = new Map<string, number>();
-  const matching = scoped.filter((o) =>
-    side ? o.source.amount_kopecks < 0 : o.source.amount_kopecks > 0,
-  );
-  for (const o of matching) {
-    const k = key(o);
-    groups.set(k, (groups.get(k) ?? 0) + Math.abs(o.source.amount_kopecks));
-  }
-  const sorted = Array.from(groups).sort((a, b) => b[1] - a[1]);
-  const total = totals(matching)[side];
-  const entries = matching.filter((o) => !pick || key(o) === pick);
-
-  const nTransfers = data.filter(
-    (o) => o.peer && o.transaction_date >= first && o.transaction_date <= last,
-  ).length;
   const switchSide = (n: number) => {
     setSide(n);
     select("");
@@ -159,6 +155,7 @@ export function Analytics({ data, s, names, overlap, edit }: Props) {
   };
   return (
     <div className="analytics">
+      {error && <p role="alert">{error}</p>}
       <div className="range">
         <div className="switch">
           {[7, 30, 90].map((n) => (
@@ -246,11 +243,7 @@ export function Analytics({ data, s, names, overlap, edit }: Props) {
                       ? money(delta, true) + " к прошлому периоду"
                       : i === 2
                         ? "Поступления минус расходы"
-                        : range.filter((o) =>
-                            i
-                              ? o.source.amount_kopecks < 0
-                              : o.source.amount_kopecks > 0,
-                          ).length + " оп."}
+                        : counts[i] + " оп."}
                   </p>
                 </div>
               );
@@ -415,16 +408,16 @@ export function Analytics({ data, s, names, overlap, edit }: Props) {
                 </button>
               ))}
               {!sorted.length && <p>Нет операций за выбранный период</p>}
-              {sorted.length > 7 && (
+              {groups > 7 && (
                 <button onClick={() => show(!expand)}>
-                  {expand ? "Свернуть" : "Все группы (" + sorted.length + ")"}
+                  {expand ? "Свернуть" : "Все группы (" + groups + ")"}
                 </button>
               )}
             </div>
             <div className="panel entries">
               <div className="flex">
                 <h2>
-                  {pick || "Операции"} · {entries.length}
+                  {pick || "Операции"} · {matched}
                 </h2>
                 {pick && <button onClick={() => select("")}>Сбросить</button>}
               </div>
@@ -441,8 +434,8 @@ export function Analytics({ data, s, names, overlap, edit }: Props) {
                   <ChevronRight />
                 </button>
               ))}
-              {!entries.length && <p>Нет операций для отображения</p>}
-              {entries.length > limit && (
+              {!matched && <p>Нет операций для отображения</p>}
+              {matched > limit && (
                 <button onClick={() => more(limit + 20)}>Показать ещё</button>
               )}
             </div>

@@ -17,3 +17,4 @@
 !web/package*.json
 web/node_modules/
 web/dist/
+!analytics.go

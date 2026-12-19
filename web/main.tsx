@@ -430,13 +430,7 @@ function App() {
   );
 }
 const columns = ["Дата", "Операция", "Категория", "Тип", "Сумма", "Баланс"];
-const collator = new Intl.Collator("ru", {
-  numeric: true,
-  sensitivity: "base",
-});
 const balance = (o: Op) => o.source.balance_kopecks ?? o.running_balance;
-const compact = (s: string) =>
-  s.replace(/[\s₽]/g, "").replace("−", "-").replace(".", ",");
 const initial = {
   sort: 0,
   desc: true,
@@ -470,7 +464,7 @@ function Overview({
   } | null>(null);
   const dayBar = useRef<HTMLButtonElement>(null);
   const [filters, set] = useState(initial),
-    [data, update] = useState<Op[]>([]),
+    [rows, update] = useState<List<Op>>({ items: [], total: 0 }),
     [version, reload] = useState(0),
     [op, edit] = useState<Op | null>(null),
     [error, report] = useState(""),
@@ -486,111 +480,77 @@ function Overview({
       desc: filters.sort === i ? !filters.desc : i === 0 || i >= 4,
     });
   }
+
+  const { direction, from, to, sort: column, desc } = filters;
+  const restore = useRef<typeof back>(null);
+  const lastSearch = useRef("");
   useEffect(() => {
-    let active = true;
-    wait(true);
+    if (analysis) return;
+    const controller = new AbortController();
+    const signal = controller.signal;
     report("");
-    api<List<Op>>(
-      (s.id
-        ? "imports/" + s.id + "/operations?"
-        : "operations?account_id=" + s.account_id + "&") + "all=1",
-    )
-      .then((r) => {
-        if (active) update(r.items);
-      })
-      .catch((e) => {
-        if (active) report(e.message);
-      })
-      .finally(() => {
-        if (active) wait(false);
-      });
+    wait(true);
+    const query = new URLSearchParams({
+      ...filters,
+      sort: String(column),
+      desc: String(desc),
+      limit: "50",
+    });
+    const changed = lastSearch.current !== filters.q;
+    lastSearch.current = filters.q;
+    const timer = setTimeout(
+      async () => {
+        try {
+          const url = s.id ? "imports/" + s.id + "/operations" : "operations";
+          if (!s.id) query.set("account_id", s.account_id);
+          const response = await fetch("/api/v1/" + url + "?" + query, {
+            signal,
+          });
+          const result = await response.json();
+          if (!response.ok) throw Error(result.error.message);
+          if (!signal.aborted) {
+            if (!result.items.length && Number(filters.page) > 1) {
+              filter({ page: "1" });
+              return;
+            }
+            update(result);
+          }
+        } catch (e) {
+          if (!signal.aborted) report((e as Error).message);
+        } finally {
+          if (!signal.aborted) wait(false);
+        }
+      },
+      changed && filters.q ? 130 : 0,
+    );
     return () => {
-      active = false;
+      clearTimeout(timer);
+      controller.abort();
     };
-  }, [s.id, s.account_id, s.count, version]);
-  const { q, category_id, direction, from, to, sort: column, desc } = filters;
-  const prepared = useMemo(
-    () =>
-      data.map((o) => {
-        const n = o.source.amount_kopecks,
-          kind = n > 0 ? "credit" : n < 0 ? "debit" : "zero";
-        const category =
-          names.get(o.effective.category_id ?? 0) ?? "Без категории";
-        return {
-          o,
-          kind,
-          amount: compact(money(n, true)),
-          search: [
-            o.effective.description,
-            o.account,
-            category,
-            o.effective.note,
-          ]
-            .join(" ")
-            .toLowerCase(),
-          values: [
-            o.transaction_date,
-            o.effective.description,
-            category,
-            n > 0 ? "Поступление" : n < 0 ? "Расход" : "Нулевая",
-            n,
-            balance(o),
-          ],
-        };
-      }),
-    [data, names],
-  );
-  const results = useMemo(() => {
-    const term = q.trim().toLowerCase(),
-      amount = compact(term);
-    return prepared
-      .filter(
-        ({ o, kind, search, amount: value }) =>
-          (!from || o.transaction_date >= from) &&
-          (!to || o.transaction_date <= to) &&
-          (!category_id ||
-            String(o.effective.category_id ?? "uncategorized") ===
-              category_id) &&
-          (!direction ||
-            direction === kind ||
-            (direction === "transfer" && o.peer)) &&
-          (!term ||
-            search.includes(term) ||
-            (amount && value.includes(amount))),
+  }, [analysis, s.id, s.account_id, s.count, filters, version]);
+  useEffect(() => {
+    const target = restore.current;
+    if (!target || pending) return;
+    restore.current = null;
+    window.scrollTo(0, target.scroll);
+    document
+      .querySelector<HTMLButtonElement>(
+        "button[data-row=" + JSON.stringify(String(target.id)) + "]",
       )
-      .sort((a, b) => {
-        const x = a.values[column],
-          y = b.values[column];
-        const diff =
-          typeof x === "number" && typeof y === "number"
-            ? x - y
-            : collator.compare(String(x), String(y));
-        return (desc ? -1 : 1) * diff;
-      });
-  }, [prepared, q, from, to, category_id, direction, column, desc]);
-  const start = (Number(filters.page) - 1) * 50;
-  const rows = {
-    items: results.slice(start, start + 50).map((r) => r.o),
-    total: results.length,
-  };
+      ?.focus({ preventScroll: true });
+  }, [rows]);
   const ok = s.status === "matched",
     page = Number(filters.page);
   return (
     <>
       {analysis ? (
-        error ? (
-          <p role="alert">{error}</p>
-        ) : pending && !data.length ? (
-          <p>Загрузка…</p>
-        ) : (
-          <Analytics
-            data={data}
-            s={s}
-            names={names}
-            overlap={overlap && !s.id}
-            edit={edit}
-          />
-        )
+        <Analytics
+          version={version}
+          s={s}
+          names={names}
+          overlap={overlap && !s.id}
+          edit={edit}
+        />
       ) : (
         <>
           <div className="stats">
@@ -685,18 +645,9 @@ function Overview({
               <button
                 ref={dayBar}
                 onClick={() => {
+                  restore.current = back;
                   set(back.filters);
                   remember(null);
-                  requestAnimationFrame(() => {
-                    window.scrollTo(0, back.scroll);
-                    document
-                      .querySelector<HTMLButtonElement>(
-                        "button[data-row=" +
-                          JSON.stringify(String(back.id)) +
-                          "]",
-                      )
-                      ?.focus({ preventScroll: true });
-                  });
                 }}
               >
                 ← Назад к списку
