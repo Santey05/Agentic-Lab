@@ -1,0 +1,11 @@
+services:
+  statements:
+    build: .
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      MAX_PDF_BYTES: ${MAX_PDF_BYTES:-33554432}
+    volumes:
+      - statements:/app/data
+volumes:
+  statements:
