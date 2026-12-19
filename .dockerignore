@@ -1,6 +1,7 @@
 **
 !go.mod
 !go.sum
+!categories.go
 !main.go
 !accounts.go
 !query.go
@@ -10,8 +11,9 @@
 !internal/vtb/*.go
 !web/
 !web/index.html
-!web/main.tsx
-!web/app.css
+!web/*.tsx
+!web/*.ts
+!web/*.css
 !web/package*.json
 web/node_modules/
 web/dist/
