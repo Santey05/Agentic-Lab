@@ -78,6 +78,7 @@ func (a *app) operations(w http.ResponseWriter, r *http.Request) {
 	}
 	search := strings.ToLower(strings.TrimSpace(q.Get("q")))
 	peers := a.transfers()
+
 	account := q.Get("account_id")
 	idFilter := r.PathValue("id")
 	// Determine the PDF direction per statement, then calculate before any
@@ -96,8 +97,8 @@ SELECT i.id,coalesce(i.opening,0) opening,coalesce(a.label,'Счёт не опр
  FROM operations o JOIN selected s ON s.id=o.import_id
 )
 SELECT o.import_id,o.label,o.id,transaction_date,processed,source_description,amount_kopecks,balance_kopecks,page_number,source_sequence,
- e.description,e.category_id,coalesce(e.note,''),running FROM ledger o LEFT JOIN operation_edits e ON o.id=e.operation_id
- WHERE transaction_date>=? AND (?='' OR transaction_date<=?)
+ e.description,e.category_id,coalesce(e.note,''),running,s.category_id FROM ledger o LEFT JOIN operation_edits e ON o.id=e.operation_id
+ LEFT JOIN suggestions s ON s.operation_id=o.id WHERE transaction_date>=? AND (?='' OR transaction_date<=?)
  ORDER BY transaction_date DESC,source_sequence DESC,o.id DESC`, idFilter, idFilter, account, account, from, to, to)
 	must(e)
 	defer rows.Close()
@@ -106,10 +107,14 @@ SELECT o.import_id,o.label,o.id,transaction_date,processed,source_description,am
 		var accountLabel string
 		var importID, running int64
 		var id, amount, number, seq int64
-		var balance, cat *int64
+		var balance, cat, auto *int64
 		var date, processed, src, note string
 		var desc *string
-		must(rows.Scan(&importID, &accountLabel, &id, &date, &processed, &src, &amount, &balance, &number, &seq, &desc, &cat, &note, &running))
+		must(rows.Scan(&importID, &accountLabel, &id, &date, &processed, &src, &amount, &balance, &number, &seq, &desc, &cat, &note, &running, &auto))
+		automatic := desc == nil && auto != nil && peers[id] == nil
+		if automatic {
+			cat = auto
+		}
 		kind := "zero"
 		if amount > 0 {
 			kind = "credit"
@@ -143,7 +148,7 @@ SELECT o.import_id,o.label,o.id,transaction_date,processed,source_description,am
 		if desc != nil {
 			edit = effective
 		}
-		items = append(items, object{"running_balance": running, "account": accountLabel, "import_id": importID, "peer": peers[id], "id": id, "transaction_date": date, "source": object{"description": src, "amount_kopecks": amount, "balance_kopecks": balance, "page_number": number, "processed": processed, "sequence": seq}, "edit": edit, "effective": effective})
+		items = append(items, object{"automatic": automatic, "running_balance": running, "account": accountLabel, "import_id": importID, "peer": peers[id], "id": id, "transaction_date": date, "source": object{"description": src, "amount_kopecks": amount, "balance_kopecks": balance, "page_number": number, "processed": processed, "sequence": seq}, "edit": edit, "effective": effective})
 	}
 	must(rows.Err())
 	if q.Get("all") == "1" {

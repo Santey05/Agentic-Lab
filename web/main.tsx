@@ -16,7 +16,11 @@ import {
   CalendarDays,
 } from "lucide-react";
 import "./app.css";
-type Statement = {
+import { ChartNoAxesCombined } from "lucide-react";
+import { Analytics } from "./analytics";
+import { date, money } from "./format";
+import { SymbolFor } from "./categories";
+export type Statement = {
   account_id: string;
   account: string;
   fee_difference: boolean;
@@ -34,11 +38,18 @@ type Statement = {
 };
 type Category = { id: number; name: string };
 type Edit = { description: string; note: string; category_id: number | null };
-type Op = {
+export type Op = {
+  automatic: boolean;
   running_balance: number;
   account: string;
   import_id: number;
-  peer: null | { count:number; id?:number; account: string; date: string; amount: number };
+  peer: null | {
+    count: number;
+    id?: number;
+    account: string;
+    date: string;
+    amount: number;
+  };
   id: number;
   transaction_date: string;
   effective: Edit;
@@ -51,14 +62,7 @@ type Op = {
   };
 };
 type List<T> = { items: T[]; total: number };
-const date = (s: string) => s.split("-").reverse().join(".");
 const period = (s: Statement) => date(s.start) + " – " + date(s.end);
-const money = (n: number, signed = false) =>
-  (n < 0 ? "−" : signed && n ? "+" : "") +
-  "₽ " +
-  Math.floor(Math.abs(n) / 100).toLocaleString("ru-RU") +
-  "," +
-  String(Math.abs(n) % 100).padStart(2, "0");
 async function api<T>(url: string, method = "GET", body?: unknown): Promise<T> {
   const res = await fetch("/api/v1/" + url, {
     method,
@@ -114,6 +118,15 @@ function Profile() {
   );
 }
 function App() {
+  const [analysis, chart] = useState(location.hash === "#analytics");
+  useEffect(() => {
+    const onHash = () => {
+      chart(location.hash === "#analytics");
+      show(false);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
   const [list, setList] = useState<Statement[]>([]),
     [cats, setCats] = useState<Category[]>([]),
     [id, select] = useState(0),
@@ -170,6 +183,8 @@ function App() {
       .finally(() => load(false));
   }, []);
   function open(key: number) {
+    history.replaceState(null, "", location.pathname);
+    chart(false);
     choose("");
     select(key);
     show(false);
@@ -239,9 +254,24 @@ function App() {
         </div>
         <small>Рабочее пространство</small>
         <nav>
-          <button className={!archive ? "active" : ""} onClick={() => open(0)}>
+          <button
+            className={!archive && !analysis ? "active" : ""}
+            onClick={() => open(0)}
+          >
             <LayoutDashboard />
             Обзор
+          </button>
+          <button
+            className={analysis && !archive ? "active" : ""}
+            onClick={() => {
+              chart(true);
+              show(false);
+              find("");
+              location.hash = "analytics";
+            }}
+          >
+            <ChartNoAxesCombined />
+            Аналитика
           </button>
           <button
             className={archive ? "active" : ""}
@@ -266,7 +296,8 @@ function App() {
         <header>
           <div className="bar">
             <span>
-              Рабочее пространство　/　{archive ? "Выписки" : "Обзор"}
+              Рабочее пространство　/　
+              {archive ? "Выписки" : analysis ? "Аналитика" : "Обзор"}
             </span>
             <label className="search">
               <Search />
@@ -298,7 +329,7 @@ function App() {
           />
           <div className="flex">
             <div>
-              <h1>Выписки</h1>
+              <h1>{analysis && !archive ? "Аналитика" : "Выписки"}</h1>
               {current && !archive ? (
                 <p>
                   {period(current)} · {current.account}{" "}
@@ -375,6 +406,7 @@ function App() {
                 </label>
               </div>
               <Overview
+                analysis={analysis}
                 overlap={overlap}
                 imports={selected.length}
                 key={String(current.id) + ":" + account}
@@ -417,6 +449,7 @@ const initial = {
 };
 type Options = { cats: Category[]; add: (c: Category) => void };
 function Overview({
+  analysis,
   s,
   overlap,
   imports,
@@ -424,6 +457,7 @@ function Overview({
   add,
   remove,
 }: Options & {
+  analysis: boolean;
   s: Statement;
   overlap: boolean;
   imports: number;
@@ -536,303 +570,340 @@ function Overview({
     page = Number(filters.page);
   return (
     <>
-      <div className="stats">
-        {[
-          "Поступления",
-          "Расходы",
-          "Операции",
-          s.id ? "Конечный баланс" : "Выписки",
-        ].map((title, i) => (
-          <div
-            key={title}
-            className={
-              i < 3 && direction === ["credit", "debit", ""][i] && i < 2
-                ? "chosen"
-                : ""
-            }
-          >
-            {i < 3 && (
-              <button
-                className="stat-hit"
-                aria-label={title}
-                aria-pressed={direction === ["credit", "debit", ""][i]}
-                onClick={() => {
-                  const next = ["credit", "debit", ""][i];
-                  filter({ direction: direction === next ? "" : next });
-                }}
-              />
-            )}
-            <small>{title}</small>
-            <strong>
-              {
-                [
-                  money(s.income),
-                  money(s.expense),
-                  s.count,
-                  s.id ? money(s.closing) : imports,
-                ][i]
-              }
-            </strong>
-            {
-              [
-                "По выпискам",
-                "По выпискам",
-                s.id ? "В выписке" : "По всем выбранным выпискам",
-                s.id ? "На " + date(s.end) : "В выбранной группе",
-              ][i]
-            }
-          </div>
-        ))}
-      </div>
-      {!s.id ? (
-        <div
-          className={"status " + (overlap || !ok ? "warn" : "")}
-          role="status"
-        >
-          <b>
-            {overlap
-              ? "Периоды выписок пересекаются"
-              : ok
-                ? "Все выписки сверены"
-                : "Есть расхождения в выписках"}
-          </b>
-          <p>
-            {overlap ? "В итогах возможен повторный учёт операций. " : ""}Суммы
-            включают подтверждённые переводы между счетами. Для сверки выберите одну
-            выписку.
-          </p>
-        </div>
-      ) : (
-        <div className={"flex status " + (ok ? "" : "warn")} role="status">
-          <div>
-            <b>
-              {ok ? "Баланс выписки совпадает" : "Расхождение в итогах выписки"}
-            </b>
-            <p>
-              {ok
-                ? "Контрольная сумма рассчитана по исходным данным"
-                : s.diff
-                  ? "Разница баланса " + money(s.diff)
-                  : s.fee_difference
-                    ? "Баланс совпадает. Разница по поступлениям и расходам равна указанной сумме комиссий."
-                    : "Проверьте поступления и расходы"}
-            </p>
-          </div>
-          <span>Начальный баланс　{money(s.opening)}</span>
-        </div>
-      )}
-      <div className="filters">
-        <label className="search">
-          <Search />
-          <input
-            type="search"
-            placeholder="Поиск по операциям, сумме, категории"
-            aria-label="Поиск операций"
-            value={filters.q}
-            onChange={(e) => filter({ q: e.target.value })}
-          />
-        </label>
-        <details>
-          <summary>
-            <CalendarDays />
-            {filters.from || filters.to ? "Даты выбраны" : "Период"}
-          </summary>
-          <div>
-            {(["from", "to"] as const).map((k) => (
-              <label key={k}>
-                {k === "from" ? "С" : "По"}
-                <input
-                  type="date"
-                  value={filters[k]}
-                  onChange={(e) => filter({ [k]: e.target.value })}
-                />
-              </label>
-            ))}
-            <button
-              onClick={(e) =>
-                e.currentTarget.closest("details")?.removeAttribute("open")
-              }
-            >
-              Готово
-            </button>
-          </div>
-        </details>
-        <select
-          aria-label="Категория"
-          value={filters.category_id}
-          onChange={(e) => filter({ category_id: e.target.value })}
-        >
-          <option value="">Все категории</option>
-          <option value="uncategorized">Без категории</option>
-          {cats.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="Тип"
-          value={filters.direction}
-          onChange={(e) => filter({ direction: e.target.value })}
-        >
-          <option value="">Все операции</option>
-          <option value="credit">Поступления</option>
-          <option value="debit">Расходы</option>
-          <option value="transfer">Между счетами</option>
-          <option value="zero">Нулевая сумма</option>
-        </select>
-        <button onClick={() => set(initial)}>Сбросить</button>
-        <span aria-live="polite">
-          {pending ? "Поиск…" : rows.total + " из " + s.count}
-        </span>
-      </div>
-      <div className="panel">
-        <div className="flex title">
-          <div>
-            <h2>Операции</h2>
-            <p>Баланс после операции рассчитан отдельно по каждой выписке</p>
-          </div>
-          {s.id !== 0 && (
-            <>
-              <a href={"/api/v1/imports/" + s.id + "/pdf"}>
-                <Download /> PDF
-              </a>
-              <button onClick={remove} aria-label="Удалить выписку">
-                <Trash2 />
-              </button>
-            </>
-          )}
-        </div>
-        <div className="mobileSort">
-          <select
-            aria-label="Сортировка"
-            value={column}
-            onChange={(e) => sort(Number(e.target.value))}
-          >
-            {columns.map((label, i) => (
-              <option key={label} value={i}>
-                {label}
-              </option>
-            ))}
-          </select>
-          <button aria-label="Изменить порядок" onClick={() => sort(column)}>
-            {desc ? <ArrowDown /> : <ArrowUp />}
-            {desc ? "По убыванию" : "По возрастанию"}
-          </button>
-        </div>
-        {from && to && from > to && (
-          <p role="alert">Начальная дата позже конечной</p>
-        )}
-        {filters.direction === "transfer" && (
-          <p>
-            Переводы подтверждены по полным номерам обоих счетов, дате и сумме в двух выписках.
-          </p>
-        )}
-        {error ? (
+      {analysis ? (
+        error ? (
           <p role="alert">{error}</p>
+        ) : pending && !data.length ? (
+          <p>Загрузка…</p>
         ) : (
-          <table aria-busy={pending}>
-            <thead>
-              <tr>
-                {columns.map((label, i) => (
-                  <th
-                    key={label}
-                    scope="col"
-                    aria-sort={
-                      column === i
-                        ? desc
-                          ? "descending"
-                          : "ascending"
-                        : "none"
-                    }
-                  >
-                    <button onClick={() => sort(i)}>
-                      {label}
-                      {column !== i ? (
-                        <ArrowUpDown />
-                      ) : desc ? (
-                        <ArrowDown />
-                      ) : (
-                        <ArrowUp />
-                      )}
-                    </button>
-                  </th>
-                ))}
-                <th aria-label="Открыть операцию" />
-              </tr>
-            </thead>
-            <tbody>
-              {rows.items.map((o) => {
-                const n = o.source.amount_kopecks,
-                  b = balance(o);
-                return (
-                  <tr key={o.id} onClick={() => edit(o)}>
-                    <td>{date(o.transaction_date)}</td>
-                    <td>
-                      <button>{o.effective.description}</button>
-                      <div className="leg">
-                        {o.account}
-                        {o.peer && (
-                          <em>
-                            {" "}
-                            · Перевод {n < 0 ? "→" : "←"}{" "}
-                            {o.peer.account}
-                          </em>
-                        )}
-                      </div>
-                    </td>
-                    <td>
-                      <button
-                        className="tag"
-                        title="Фильтр по категории"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          filter({
-                            category_id: String(
-                              o.effective.category_id ?? "uncategorized",
-                            ),
-                          });
-                        }}
-                      >
-                        {names.get(o.effective.category_id ?? 0) ??
-                          "Без категории"}
-                      </button>
-                    </td>
-                    <td>{n > 0 ? "Поступление" : n ? "Расход" : "Нулевая"}</td>
-                    <td className={n > 0 ? "credit" : n ? "debit" : ""}>
-                      {money(n, true)}
-                    </td>
-                    <td title="Остаток после операции">{money(b)}</td>
-                    <td>
-                      <ChevronRight />
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-        {!pending && !error && !rows.total && (
-          <p>Операций по этим условиям нет</p>
-        )}
-        {rows.total > 50 && (
-          <div className="flex title">
-            <button
-              disabled={page === 1}
-              onClick={() => filter({ page: String(page - 1) })}
-            >
-              Назад
-            </button>
-            {page} / {Math.ceil(rows.total / 50)}
-            <button
-              disabled={page * 50 >= rows.total}
-              onClick={() => filter({ page: String(page + 1) })}
-            >
-              Далее
-            </button>
+          <Analytics
+            data={data}
+            s={s}
+            names={names}
+            overlap={overlap && !s.id}
+            edit={edit}
+          />
+        )
+      ) : (
+        <>
+          <div className="stats">
+            {[
+              "Поступления",
+              "Расходы",
+              "Операции",
+              s.id ? "Конечный баланс" : "Выписки",
+            ].map((title, i) => (
+              <div
+                key={title}
+                className={
+                  i < 3 && direction === ["credit", "debit", ""][i] && i < 2
+                    ? "chosen"
+                    : ""
+                }
+              >
+                {i < 3 && (
+                  <button
+                    className="stat-hit"
+                    aria-label={title}
+                    aria-pressed={direction === ["credit", "debit", ""][i]}
+                    onClick={() => {
+                      const next = ["credit", "debit", ""][i];
+                      filter({ direction: direction === next ? "" : next });
+                    }}
+                  />
+                )}
+                <small>{title}</small>
+                <strong>
+                  {
+                    [
+                      money(s.income),
+                      money(s.expense),
+                      s.count,
+                      s.id ? money(s.closing) : imports,
+                    ][i]
+                  }
+                </strong>
+                {
+                  [
+                    "По выпискам",
+                    "По выпискам",
+                    s.id ? "В выписке" : "По всем выбранным выпискам",
+                    s.id ? "На " + date(s.end) : "В выбранной группе",
+                  ][i]
+                }
+              </div>
+            ))}
           </div>
-        )}
-      </div>
+          {!s.id ? (
+            <div
+              className={"status " + (overlap || !ok ? "warn" : "")}
+              role="status"
+            >
+              <b>
+                {overlap
+                  ? "Периоды выписок пересекаются"
+                  : ok
+                    ? "Все выписки сверены"
+                    : "Есть расхождения в выписках"}
+              </b>
+              <p>
+                {overlap ? "В итогах возможен повторный учёт операций. " : ""}
+                Суммы включают подтверждённые переводы между счетами. Для сверки
+                выберите одну выписку.
+              </p>
+            </div>
+          ) : (
+            <div className={"flex status " + (ok ? "" : "warn")} role="status">
+              <div>
+                <b>
+                  {ok
+                    ? "Баланс выписки совпадает"
+                    : "Расхождение в итогах выписки"}
+                </b>
+                <p>
+                  {ok
+                    ? "Контрольная сумма рассчитана по исходным данным"
+                    : s.diff
+                      ? "Разница баланса " + money(s.diff)
+                      : s.fee_difference
+                        ? "Баланс совпадает. Разница по поступлениям и расходам равна указанной сумме комиссий."
+                        : "Проверьте поступления и расходы"}
+                </p>
+              </div>
+              <span>Начальный баланс　{money(s.opening)}</span>
+            </div>
+          )}
+          <div className="filters">
+            <label className="search">
+              <Search />
+              <input
+                type="search"
+                placeholder="Поиск по операциям, сумме, категории"
+                aria-label="Поиск операций"
+                value={filters.q}
+                onChange={(e) => filter({ q: e.target.value })}
+              />
+            </label>
+            <details>
+              <summary>
+                <CalendarDays />
+                {filters.from || filters.to ? "Даты выбраны" : "Период"}
+              </summary>
+              <div>
+                {(["from", "to"] as const).map((k) => (
+                  <label key={k}>
+                    {k === "from" ? "С" : "По"}
+                    <input
+                      type="date"
+                      value={filters[k]}
+                      onChange={(e) => filter({ [k]: e.target.value })}
+                    />
+                  </label>
+                ))}
+                <button
+                  onClick={(e) =>
+                    e.currentTarget.closest("details")?.removeAttribute("open")
+                  }
+                >
+                  Готово
+                </button>
+              </div>
+            </details>
+            <select
+              aria-label="Категория"
+              value={filters.category_id}
+              onChange={(e) => filter({ category_id: e.target.value })}
+            >
+              <option value="">Все категории</option>
+              <option value="uncategorized">Без категории</option>
+              {cats.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Тип"
+              value={filters.direction}
+              onChange={(e) => filter({ direction: e.target.value })}
+            >
+              <option value="">Все операции</option>
+              <option value="credit">Поступления</option>
+              <option value="debit">Расходы</option>
+              <option value="transfer">Между счетами</option>
+              <option value="zero">Нулевая сумма</option>
+            </select>
+            <button onClick={() => set(initial)}>Сбросить</button>
+            <span aria-live="polite">
+              {pending ? "Поиск…" : rows.total + " из " + s.count}
+            </span>
+          </div>
+          <div className="panel">
+            <div className="flex title">
+              <div>
+                <h2>Операции</h2>
+                <p>
+                  Баланс после операции рассчитан отдельно по каждой выписке
+                </p>
+              </div>
+              {s.id !== 0 && (
+                <>
+                  <a href={"/api/v1/imports/" + s.id + "/pdf"}>
+                    <Download /> PDF
+                  </a>
+                  <button onClick={remove} aria-label="Удалить выписку">
+                    <Trash2 />
+                  </button>
+                </>
+              )}
+            </div>
+            <div className="mobileSort">
+              <select
+                aria-label="Сортировка"
+                value={column}
+                onChange={(e) => sort(Number(e.target.value))}
+              >
+                {columns.map((label, i) => (
+                  <option key={label} value={i}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              <button
+                aria-label="Изменить порядок"
+                onClick={() => sort(column)}
+              >
+                {desc ? <ArrowDown /> : <ArrowUp />}
+                {desc ? "По убыванию" : "По возрастанию"}
+              </button>
+            </div>
+            {from && to && from > to && (
+              <p role="alert">Начальная дата позже конечной</p>
+            )}
+            {filters.direction === "transfer" && (
+              <p>
+                Переводы подтверждены по полным номерам обоих счетов, дате и
+                сумме в двух выписках.
+              </p>
+            )}
+            {error ? (
+              <p role="alert">{error}</p>
+            ) : (
+              <table aria-busy={pending}>
+                <thead>
+                  <tr>
+                    {columns.map((label, i) => (
+                      <th
+                        key={label}
+                        scope="col"
+                        aria-sort={
+                          column === i
+                            ? desc
+                              ? "descending"
+                              : "ascending"
+                            : "none"
+                        }
+                      >
+                        <button onClick={() => sort(i)}>
+                          {label}
+                          {column !== i ? (
+                            <ArrowUpDown />
+                          ) : desc ? (
+                            <ArrowDown />
+                          ) : (
+                            <ArrowUp />
+                          )}
+                        </button>
+                      </th>
+                    ))}
+                    <th aria-label="Открыть операцию" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.items.map((o) => {
+                    const n = o.source.amount_kopecks,
+                      b = balance(o);
+                    return (
+                      <tr key={o.id} onClick={() => edit(o)}>
+                        <td>{date(o.transaction_date)}</td>
+                        <td>
+                          <button>{o.effective.description}</button>
+                          <div className="leg">
+                            {o.account}
+                            {o.peer && (
+                              <em>
+                                {" "}
+                                · Перевод {n < 0 ? "→" : "←"} {o.peer.account}
+                              </em>
+                            )}
+                          </div>
+                        </td>
+                        <td>
+                          <button
+                            className="tag"
+                            title={
+                              o.automatic
+                                ? "Определено автоматически. Нажмите для фильтрации"
+                                : "Фильтр по категории"
+                            }
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              filter({
+                                category_id: String(
+                                  o.effective.category_id ?? "uncategorized",
+                                ),
+                              });
+                            }}
+                          >
+                            <SymbolFor
+                              name={
+                                names.get(o.effective.category_id ?? 0) ??
+                                (o.peer ? "Между счетами" : "Без категории")
+                              }
+                            />
+                            {names.get(o.effective.category_id ?? 0) ??
+                              "Без категории"}
+                          </button>
+                        </td>
+                        <td>
+                          {n > 0 ? "Поступление" : n ? "Расход" : "Нулевая"}
+                        </td>
+                        <td className={n > 0 ? "credit" : n ? "debit" : ""}>
+                          {money(n, true)}
+                        </td>
+                        <td title="Остаток после операции">{money(b)}</td>
+                        <td>
+                          <ChevronRight />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+            {!pending && !error && !rows.total && (
+              <p>Операций по этим условиям нет</p>
+            )}
+            {rows.total > 50 && (
+              <div className="flex title">
+                <button
+                  disabled={page === 1}
+                  onClick={() => filter({ page: String(page - 1) })}
+                >
+                  Назад
+                </button>
+                {page} / {Math.ceil(rows.total / 50)}
+                <button
+                  disabled={page * 50 >= rows.total}
+                  onClick={() => filter({ page: String(page + 1) })}
+                >
+                  Далее
+                </button>
+              </div>
+            )}
+          </div>
+        </>
+      )}{" "}
       {op && (
         <Editor
           op={op}
@@ -936,9 +1007,19 @@ function Editor({
             {money(op.peer.amount, true)}
           </p>
           <p>
-            Совпали номера обоих счетов, дата и сумма в двух выписках. {op.peer.count>1&&"Повторных переводов в группе — "+op.peer.count+". Проверены общим числом."}
+            Совпали номера обоих счетов, дата и сумма в двух выписках.{" "}
+            {op.peer.count > 1 &&
+              "Повторных переводов в группе — " +
+                op.peer.count +
+                ". Проверены общим числом."}
           </p>
         </div>
+      )}
+      {op.automatic && (
+        <p className="autoNote">
+          Категория определена по описанию. Можно изменить её или выбрать «Без
+          категории».
+        </p>
       )}
       <small>Исходное описание</small>
       <p>{op.source.description}</p>
@@ -998,4 +1079,3 @@ function Editor({
   );
 }
 createRoot(document.getElementById("root")!).render(<App />);
-

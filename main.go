@@ -62,6 +62,7 @@ func openStore(dir string) *app {
 	for _, id := range ids {
 		a.cleanup(id)
 	}
+	seedCategories(a.db)
 	a.backfill()
 	return a
 }
@@ -203,8 +204,11 @@ func (a *app) upload(w http.ResponseWriter, r *http.Request) {
 	must(e)
 	defer stmt.Close()
 	for _, o := range s.Operations {
-		_, e = stmt.Exec(id, o.SourceSequence, o.Date.Format(time.DateOnly), o.Processed.Format(time.DateOnly), o.SourceDescription, o.AmountKopecks, o.BalanceKopecks, o.PageNumber)
+		row, e := stmt.Exec(id, o.SourceSequence, o.Date.Format(time.DateOnly), o.Processed.Format(time.DateOnly), o.SourceDescription, o.AmountKopecks, o.BalanceKopecks, o.PageNumber)
 		must(e)
+		opID, e := row.LastInsertId()
+		must(e)
+		suggest(tx, opID, o.SourceDescription, o.AmountKopecks)
 	}
 	path := filepath.Join(a.dir, name)
 	must(os.Rename(f.Name(), path))
