@@ -4,6 +4,7 @@ Jira: [KAN-12](https://santey05.atlassian.net/browse/KAN-12).
 
 Этот документ описывает прямой режим первого урока. Реализованный MCP-режим
 второго урока описан в [docs/05-mcp-lesson.md](../../docs/05-mcp-lesson.md).
+Первый ограниченный режим записи кода — в [docs/06-write-lesson.md](../../docs/06-write-lesson.md).
 
 ## Что подключаем
 
