@@ -6,7 +6,11 @@
 
 ## Статус
 
-Доступ к Jira KAN и GitHub `Santey05/Agentic-Lab` проверен через API. Первая задача — [KAN-4](https://santey05.atlassian.net/browse/KAN-4), подзадачи KAN-5–7.
+Работа с Jira KAN ведётся через Atlassian MCP, с GitHub `Santey05/Agentic-Lab` — через GitHub MCP. Запись и автоматическая связь задач с ветками, коммитами и PR проверены. Первая продуктовая задача — [KAN-4](https://santey05.atlassian.net/browse/KAN-4), подзадачи KAN-5–7.
+
+Согласован стек: React + TypeScript, Go и SQLite. Архитектура и дизайн уточняются в [KAN-9](https://santey05.atlassian.net/browse/KAN-9).
+
+Неиспользуемые Python-скрипты удалены. Go-эксперимент и исторический результат проверки PDF: [tools/go-pdf-spike](tools/go-pdf-spike/README.md).
 
 Первая задача: [загрузка и разбор PDF-выписки](docs/01-first-task.md).
 
