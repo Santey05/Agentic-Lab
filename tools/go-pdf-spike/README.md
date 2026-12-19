@@ -29,20 +29,15 @@ go -C tools/go-pdf-spike vet ./...
 & ./work/go-pdf-spike/extract.exe 'samples/input.pdf' > work/go-pdf-spike/go.json
 ```
 
-For independent comparison, install `requirements-reference.txt` into a Python
-environment inside the project. Then run with that Python:
-
-```powershell
-python tools/go-pdf-spike/reference.py 'samples/input.pdf' work/go-pdf-spike/reference.json
-python tools/go-pdf-spike/compare.py work/go-pdf-spike/go.json work/go-pdf-spike/reference.json
-```
-
-Reference extraction uses pypdf layout mode. The comparison checks per-page
-non-whitespace character counts, ordered date pairs and three RUB amount columns,
-direction signs, statement income/expense totals and the balance equation.
-Amounts are compared as integer kopecks; private monetary values are not printed.
-The comparison assumes this particular VTB text layout and must not be used as a
-general parser. A passing exit status means only the listed extraction checks passed.
+The completed KAN-10 experiment used an independent pypdf layout extraction to
+compare per-page non-whitespace character counts, ordered date pairs and three
+RUB amount columns, direction signs, statement totals and the balance equation.
+That one-off Python comparison tooling and its requirements were removed in
+KAN-11 after the Go stack was accepted. The results below are historical evidence,
+not checks automatically performed by the remaining Go extractor. Rebuilding
+the extractor reproduces text/coordinate extraction only; it does not repeat the
+independent comparison or balance verification. The removed tool versions remain
+available in the history of [PR #3](https://github.com/Santey05/Agentic-Lab/pull/3).
 
 ## Result
 
@@ -74,5 +69,5 @@ local-only checks against the authorized sample.
 
 - [ledongthuc/pdf](https://github.com/ledongthuc/pdf), BSD-3-Clause, supports text,
   coordinates and row/column extraction. Preserve its license when redistributing.
-- [pypdf](https://pypdf.readthedocs.io/en/stable/user/extract-text.html), used only
-  as an independent local comparison tool; it is not a proposed backend dependency.
+- pypdf was used only for the completed independent comparison; it is not a
+  current project or backend dependency.
