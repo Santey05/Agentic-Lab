@@ -6,7 +6,8 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
-	"time"
+	"regexp"
+	"strings"
 )
 
 type executor interface {
@@ -46,58 +47,91 @@ func (a *app) backfill() {
 }
 
 type leg struct {
-	id                   int64
-	account, label, date string
-	amount               int64
-	day                  int64
+	id, importID int64
+	label        string
 }
-type bucket struct{ amount, day int64 }
-type candidates struct {
-	count int
-	one   leg
+type route struct {
+	from, to, date string
+	amount         int64
 }
+type sides struct{ debits, credits []leg }
 
+var fromNumber = regexp.MustCompile("сосчета[^0-9]{0,15}([0-9]{20})(?:[^0-9]|$)")
+var toNumber = regexp.MustCompile("насчет[^0-9]{0,15}([0-9]{20})(?:[^0-9]|$)")
+
+func accountRef(re *regexp.Regexp, text string) string {
+	matches := re.FindAllStringSubmatch(text, -1)
+	if len(matches) == 0 {
+		return ""
+	}
+	for _, m := range matches[1:] {
+		if m[1] != matches[0][1] {
+			return ""
+		}
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(matches[0][1])))
+}
+func transferRoute(description, date string, amount int64, account string) (route, bool) {
+	text := strings.Join(strings.Fields(strings.ReplaceAll(strings.ToLower(description), "ё", "е")), "")
+	from, to := accountRef(fromNumber, text), accountRef(toNumber, text)
+	if from == "" || to == "" || from == to || amount == 0 || amount < 0 && account != from || amount > 0 && account != to {
+		return route{}, false
+	}
+	if amount < 0 {
+		amount = -amount
+	}
+	return route{from, to, date, amount}, true
+}
 func (a *app) transfers() map[int64]object {
-	rows, e := a.db.Query(`SELECT o.id,account_key,label,transaction_date,amount_kopecks FROM operations o JOIN import_accounts a ON a.import_id=o.import_id WHERE account_key<>'' AND amount_kopecks<>0`)
+	rows, e := a.db.Query("SELECT o.id,o.import_id,account_key,label,transaction_date,amount_kopecks,source_description FROM operations o JOIN import_accounts a ON a.import_id=o.import_id WHERE account_key<>'' AND amount_kopecks<>0")
 	must(e)
 	defer rows.Close()
-	var legs []leg
-	all := map[bucket][]leg{}
+	groups := map[route]*sides{}
 	for rows.Next() {
 		var v leg
-		must(rows.Scan(&v.id, &v.account, &v.label, &v.date, &v.amount))
-		d, e := time.Parse(time.DateOnly, v.date)
-		must(e)
-		v.day = d.Unix() / 86400
-		legs = append(legs, v)
-		k := bucket{v.amount, v.day}
-		all[k] = append(all[k], v)
+		var account, date, description string
+		var amount int64
+		must(rows.Scan(&v.id, &v.importID, &account, &v.label, &date, &amount, &description))
+		k, ok := transferRoute(description, date, amount, account)
+		if !ok {
+			continue
+		}
+		if groups[k] == nil {
+			groups[k] = &sides{}
+		}
+		g := groups[k]
+		if amount < 0 {
+			g.debits = append(g.debits, v)
+		} else {
+			g.credits = append(g.credits, v)
+		}
 	}
 	must(rows.Err())
-	// Match across all imports before applying filters. Both legs must be unique.
-	choices := map[int64]candidates{}
-	for _, v := range legs {
-		var c candidates
-	days:
-		for day := v.day - 1; day <= v.day+1; day++ {
-			for _, other := range all[bucket{-v.amount, day}] {
-				if other.account == v.account {
-					continue
+	result := map[int64]object{}
+	for k, g := range groups {
+		// Repeated equal transfers are confirmed as a set, never paired by guess.
+		if len(g.debits) != len(g.credits) || !oneImport(g.debits) || !oneImport(g.credits) {
+			continue
+		}
+		link := func(source, other []leg, value int64) {
+			for _, v := range source {
+				peer := object{"account": other[0].label, "date": k.date, "amount": value, "count": len(other)}
+				if len(other) == 1 {
+					peer["id"] = other[0].id
 				}
-				c.count++
-				c.one = other
-				if c.count > 1 {
-					break days
-				}
+				result[v.id] = peer
 			}
 		}
-		choices[v.id] = c
-	}
-	result := map[int64]object{}
-	for id, c := range choices {
-		if c.count == 1 && choices[c.one.id].count == 1 {
-			result[id] = object{"id": c.one.id, "account": c.one.label, "date": c.one.date, "amount": c.one.amount}
-		}
+		link(g.debits, g.credits, k.amount)
+		link(g.credits, g.debits, -k.amount)
 	}
 	return result
+}
+func oneImport(side []leg) bool {
+	for _, v := range side {
+		if v.importID != side[0].importID {
+			return false
+		}
+	}
+	return len(side) > 0
 }

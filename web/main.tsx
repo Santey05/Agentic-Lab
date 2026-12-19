@@ -38,7 +38,7 @@ type Op = {
   running_balance: number;
   account: string;
   import_id: number;
-  peer: null | { id: number; account: string; date: string; amount: number };
+  peer: null | { count:number; id?:number; account: string; date: string; amount: number };
   id: number;
   transaction_date: string;
   effective: Edit;
@@ -598,7 +598,7 @@ function Overview({
           </b>
           <p>
             {overlap ? "В итогах возможен повторный учёт операций. " : ""}Суммы
-            включают возможные переводы между счетами. Для сверки выберите одну
+            включают подтверждённые переводы между счетами. Для сверки выберите одну
             выписку.
           </p>
         </div>
@@ -678,7 +678,7 @@ function Overview({
           <option value="">Все операции</option>
           <option value="credit">Поступления</option>
           <option value="debit">Расходы</option>
-          <option value="transfer">Возможные переводы</option>
+          <option value="transfer">Между счетами</option>
           <option value="zero">Нулевая сумма</option>
         </select>
         <button onClick={() => set(initial)}>Сбросить</button>
@@ -725,8 +725,7 @@ function Overview({
         )}
         {filters.direction === "transfer" && (
           <p>
-            Показаны обе стороны возможных переводов в пределах выбранных
-            выписок. Совпадают суммы, даты отличаются не более чем на один день.
+            Переводы подтверждены по полным номерам обоих счетов, дате и сумме в двух выписках.
           </p>
         )}
         {error ? (
@@ -776,7 +775,7 @@ function Overview({
                         {o.peer && (
                           <em>
                             {" "}
-                            · Возможный перевод {n < 0 ? "→" : "←"}{" "}
+                            · Перевод {n < 0 ? "→" : "←"}{" "}
                             {o.peer.account}
                           </em>
                         )}
@@ -926,7 +925,7 @@ function Editor({
       <p>Баланс после операции　{money(balance(op))}</p>
       {op.peer && (
         <div className="pair">
-          <b>Возможный перевод между счетами</b>
+          <b>Перевод между своими счетами</b>
           <p>
             {op.source.amount_kopecks < 0
               ? op.account + " → " + op.peer.account
@@ -937,8 +936,7 @@ function Editor({
             {money(op.peer.amount, true)}
           </p>
           <p>
-            Суммы совпадают, даты отличаются не более чем на один день. Это
-            предположение.
+            Совпали номера обоих счетов, дата и сумма в двух выписках. {op.peer.count>1&&"Повторных переводов в группе — "+op.peer.count+". Проверены общим числом."}
           </p>
         </div>
       )}
@@ -1000,3 +998,4 @@ function Editor({
   );
 }
 createRoot(document.getElementById("root")!).render(<App />);
+
