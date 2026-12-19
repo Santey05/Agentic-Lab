@@ -34,13 +34,17 @@ func serveMCP(ctx context.Context, root string) error {
 }
 
 func connectReadMCP(ctx context.Context, transport mcp.Transport, out io.Writer) (*mcp.ClientSession, map[string]any, error) {
+	return connectMCPTool(ctx, transport, out, "read_project_file")
+}
+
+func connectMCPTool(ctx context.Context, transport mcp.Transport, out io.Writer, expectedName string) (*mcp.ClientSession, map[string]any, error) {
 	client := mcp.NewClient(&mcp.Implementation{Name: "agentic-lab-lesson-client", Version: "0.1.0"}, nil)
 	session, err := client.Connect(ctx, transport, nil)
 	if err != nil {
 		return nil, nil, errors.New("MCP initialization failed")
 	}
 	tools, err := session.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) != 1 || tools.NextCursor != "" || tools.Tools[0].Name != "read_project_file" || tools.Tools[0].InputSchema == nil {
+	if err != nil || tools == nil || len(tools.Tools) != 1 || tools.NextCursor != "" || tools.Tools[0].Name != expectedName || tools.Tools[0].InputSchema == nil {
 		session.Close()
 		return nil, nil, errors.New("unexpected MCP tools/list result")
 	}
