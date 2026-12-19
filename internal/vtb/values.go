@@ -13,23 +13,26 @@ var ErrUnsupportedFormat = errors.New("vtb: unsupported format")
 
 // Operation represents a single bank operation from a VTB statement.
 type Operation struct {
-	SourceSequence     int
-	Date               time.Time
-	SourceDescription  string
-	AmountKopecks      int64
-	BalanceKopecks     *int64
-	PageNumber         int
+	Processed         time.Time
+	SourceSequence    int
+	Date              time.Time
+	SourceDescription string
+	AmountKopecks     int64
+	BalanceKopecks    *int64
+	PageNumber        int
 }
 
 // Statement represents a complete bank statement document.
 type Statement struct {
-	Operations        []Operation
-	OpeningBalanceKopecks int64
-	ClosingBalanceKopecks  int64
-	IncomeKopecks         int64
-	ExpenseKopecks        int64
-	DiffKopecks           int64
-	Reconciled            bool
+	Period                          [2]string
+	DeclaredIncome, DeclaredExpense int64
+	Operations                      []Operation
+	OpeningBalanceKopecks           int64
+	ClosingBalanceKopecks           int64
+	IncomeKopecks                   int64
+	ExpenseKopecks                  int64
+	DiffKopecks                     int64
+	Reconciled                      bool
 }
 
 // parseDate parses a date string in dd.mm.yyyy or yyyy-mm-dd format.
