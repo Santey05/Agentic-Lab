@@ -14,6 +14,7 @@ import (
 var ErrNoText = errors.New("vtb: no text")
 var amountRE = regexp.MustCompile("^(-?)([0-9]{1,14})(?:[.,]([0-9]{2}))? RUB$")
 var grouped = regexp.MustCompile(`^-?[0-9]{1,3}( [0-9]{3})+([.,][0-9]{2})?$`)
+var accountRE = regexp.MustCompile(`(?:^|[^0-9])([0-9]{20})(?:[^0-9]|$)`)
 var dateRE = regexp.MustCompile("[0-9]{2}[.][0-9]{2}[.][0-9]{4}")
 
 func money(s string) (int64, error) {
@@ -106,6 +107,14 @@ func (s *Statement) page(n int, lines []line) error {
 		c := l.cells
 		if !header {
 			key := strings.ToLower(c[0])
+			if n == 1 && strings.Contains(strings.ReplaceAll(key, "ё", "е"), "счет") {
+				if m := accountRE.FindStringSubmatch(strings.Join(strings.Fields(strings.Join(c, "")), "")); len(m) > 0 {
+					if s.Account != "" && s.Account != m[1] {
+						return ErrUnsupportedFormat
+					}
+					s.Account = m[1]
+				}
+			}
 			// Locate text columns from the repeated table headings on each page.
 			for i, cell := range c {
 				label := strings.ToLower(cell)

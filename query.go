@@ -33,17 +33,19 @@ func page(w http.ResponseWriter, r *http.Request, items []object) {
 func (a *app) imports(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rows, e := a.db.Query(`SELECT i.id,filename,start,end,opening,closing,diff,status,created_at,
- count(o.id),sum(max(amount_kopecks,0)),sum(max(-amount_kopecks,0))
- FROM imports i JOIN operations o ON i.id=o.import_id
+ coalesce(a.account_key,''),coalesce(a.label,'Счёт не определён'),coalesce(a.fee_difference,0),count(o.id),sum(max(amount_kopecks,0)),sum(max(-amount_kopecks,0))
+ FROM imports i JOIN operations o ON i.id=o.import_id LEFT JOIN import_accounts a ON a.import_id=i.id
  WHERE ?='' OR i.id=? GROUP BY i.id ORDER BY i.id DESC`, id, id)
 	must(e)
 	defer rows.Close()
 	items := []object{}
 	for rows.Next() {
 		var key, opening, closing, diff, count, in, out int64
+		var account, label string
+		var fee bool
 		var file, start, end, status, created string
-		must(rows.Scan(&key, &file, &start, &end, &opening, &closing, &diff, &status, &created, &count, &in, &out))
-		items = append(items, object{"id": key, "filename": file, "start": start, "end": end, "opening": opening, "closing": closing, "diff": diff, "status": status, "created_at": created, "count": count, "income": in, "expense": out})
+		must(rows.Scan(&key, &file, &start, &end, &opening, &closing, &diff, &status, &created, &account, &label, &fee, &count, &in, &out))
+		items = append(items, object{"account_id": account, "account": label, "fee_difference": fee, "id": key, "filename": file, "start": start, "end": end, "opening": opening, "closing": closing, "diff": diff, "status": status, "created_at": created, "count": count, "income": in, "expense": out})
 	}
 	must(rows.Err())
 	if id == "" {
@@ -75,19 +77,25 @@ func (a *app) operations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	search := strings.ToLower(strings.TrimSpace(q.Get("q")))
-	rows, e := a.db.Query(`SELECT o.id,transaction_date,processed,source_description,amount_kopecks,balance_kopecks,page_number,source_sequence,
+	peers := a.transfers()
+	account := q.Get("account_id")
+	idFilter := r.PathValue("id")
+	rows, e := a.db.Query(`SELECT o.import_id,coalesce(a.label,'Счёт не определён'),o.id,transaction_date,processed,source_description,amount_kopecks,balance_kopecks,page_number,source_sequence,
  e.description,e.category_id,coalesce(e.note,'') FROM operations o LEFT JOIN operation_edits e ON o.id=e.operation_id
- WHERE import_id=? AND transaction_date>=? AND (?='' OR transaction_date<=?)
- ORDER BY transaction_date DESC,source_sequence DESC`, r.PathValue("id"), from, to, to)
+ LEFT JOIN import_accounts a ON a.import_id=o.import_id
+ WHERE (?='' OR o.import_id=?) AND (?='' OR a.account_key=?) AND transaction_date>=? AND (?='' OR transaction_date<=?)
+ ORDER BY transaction_date DESC,source_sequence DESC,o.id DESC`, idFilter, idFilter, account, account, from, to, to)
 	must(e)
 	defer rows.Close()
 	items := []object{}
 	for rows.Next() {
+		var accountLabel string
+		var importID int64
 		var id, amount, number, seq int64
 		var balance, cat *int64
 		var date, processed, src, note string
 		var desc *string
-		must(rows.Scan(&id, &date, &processed, &src, &amount, &balance, &number, &seq, &desc, &cat, &note))
+		must(rows.Scan(&importID, &accountLabel, &id, &date, &processed, &src, &amount, &balance, &number, &seq, &desc, &cat, &note))
 		kind := "zero"
 		if amount > 0 {
 			kind = "credit"
@@ -98,7 +106,7 @@ func (a *app) operations(w http.ResponseWriter, r *http.Request) {
 		if cat != nil {
 			key = strconv.FormatInt(*cat, 10)
 		}
-		if category != "" && category != key || direction != "" && direction != kind {
+		if category != "" && category != key || direction == "transfer" && peers[id] == nil || direction != "" && direction != "transfer" && direction != kind {
 			continue
 		}
 		label := src
@@ -121,7 +129,7 @@ func (a *app) operations(w http.ResponseWriter, r *http.Request) {
 		if desc != nil {
 			edit = effective
 		}
-		items = append(items, object{"id": id, "transaction_date": date, "source": object{"description": src, "amount_kopecks": amount, "balance_kopecks": balance, "page_number": number, "processed": processed, "sequence": seq}, "edit": edit, "effective": effective})
+		items = append(items, object{"account": accountLabel, "import_id": importID, "peer": peers[id], "id": id, "transaction_date": date, "source": object{"description": src, "amount_kopecks": amount, "balance_kopecks": balance, "page_number": number, "processed": processed, "sequence": seq}, "edit": edit, "effective": effective})
 	}
 	must(rows.Err())
 	page(w, r, items)
