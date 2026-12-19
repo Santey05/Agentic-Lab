@@ -1,0 +1,3 @@
+This is synthetic training data, not a bank statement.
+Verification marker: AGENTIC-LAB-READ-TOOL-01
+The developer may read this file only. Writing and command execution are disabled.
