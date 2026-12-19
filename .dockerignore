@@ -1,0 +1,16 @@
+**
+!go.mod
+!go.sum
+!main.go
+!query.go
+!schema.sql
+!internal/
+!internal/vtb/
+!internal/vtb/*.go
+!web/
+!web/index.html
+!web/main.tsx
+!web/app.css
+!web/package*.json
+web/node_modules/
+web/dist/
